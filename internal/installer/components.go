@@ -1,0 +1,800 @@
+package installer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/chr0nzz/tm-cli/internal/answers"
+	"github.com/chr0nzz/tm-cli/internal/ghrelease"
+	"github.com/chr0nzz/tm-cli/internal/host"
+	"github.com/chr0nzz/tm-cli/internal/state"
+	"github.com/chr0nzz/tm-cli/internal/ui"
+)
+
+const (
+	ComponentAll      = "all"
+	ComponentApp      = "app"
+	ComponentTraefik  = "traefik"
+	ComponentCrowdSec = "crowdsec"
+)
+
+var Components = []string{ComponentAll, ComponentApp, ComponentTraefik, ComponentCrowdSec}
+
+var (
+	runCmd         = host.Run
+	outputCmd      = host.Output
+	hasCommand     = host.HasCommand
+	pathExists     = host.Exists
+	writeBinary    = host.WriteFile
+	hostArch       = host.Arch
+	packageManager = host.PackageManager
+	latestRelease  = ghrelease.LatestVersion
+	lineRelease    = ghrelease.LatestInLine
+	fetchTraefik   = ghrelease.FetchTraefikBinary
+	detectTraefik  = state.DetectNativeTraefik
+	detectCrowdSec = state.DetectNativeCrowdSec
+
+	traefikReadyTimeout  = 30 * time.Second
+	traefikSettle        = 5 * time.Second
+	crowdsecReadyTimeout = 60 * time.Second
+	statusLookupTimeout  = 8 * time.Second
+)
+
+type UpdateOptions struct {
+	Component string
+	Check     bool
+	Major     bool
+	Pin       string
+	Unpin     bool
+	Adopt     bool
+	Hub       bool
+}
+
+func (o UpdateOptions) wants(c string) bool {
+	return o.Component == "" || o.Component == ComponentAll || o.Component == c
+}
+
+func (o UpdateOptions) only(c string) bool { return o.Component == c }
+
+func ValidComponent(c string) bool {
+	for _, k := range Components {
+		if k == c {
+			return true
+		}
+	}
+	return false
+}
+
+func systemctl(ctx context.Context, args ...string) error {
+	return runCmd(host.Privileged(ctx, "systemctl", args...))
+}
+
+func unitActive(ctx context.Context, unit string) bool {
+	out, _ := outputCmd(host.Command(ctx, "systemctl", "is-active", unit))
+	return strings.TrimSpace(out) == "active"
+}
+
+func traefikRecord(st *state.State) *state.NativeTraefik {
+	if st.Traefik == nil && st.Mode == answers.ModeFullNative {
+		st.Traefik = &state.NativeTraefik{Binary: answers.TraefikBinaryPath, Unit: traefikUnit}
+	}
+	return st.Traefik
+}
+
+func traefikPing(st *state.State, t *state.NativeTraefik) string {
+	if t.PingURL != "" || t.Adopted {
+		return t.PingURL
+	}
+	return "http://127.0.0.1:" + st.Answers.Network.TraefikAPIPort + "/ping"
+}
+
+func crowdsecRecord(st *state.State) *state.NativeCrowdSec {
+	if st.CrowdSec != nil {
+		return st.CrowdSec
+	}
+	if st.Mode.IsSystemd() && st.Answers.CrowdSec.Mode == answers.CrowdSecInstall {
+		return &state.NativeCrowdSec{Unit: crowdsecUnit, Package: crowdsecPackage}
+	}
+	return nil
+}
+
+func (in *Installer) adoptNative(st *state.State, opts UpdateOptions) error {
+	if st.Mode.IsDocker() {
+		return errors.New("--adopt is for Linux service and agent binary installs: Docker installs update Traefik and CrowdSec through their images")
+	}
+	if opts.only(ComponentApp) {
+		return errors.New("--adopt applies to traefik and crowdsec, not to the app")
+	}
+	if opts.wants(ComponentTraefik) {
+		if t := traefikRecord(st); t != nil {
+			in.UI.OK("Traefik at " + t.Binary + " is already managed by tm")
+		} else if t, err := detectTraefik(""); err != nil {
+			if opts.only(ComponentTraefik) {
+				return fmt.Errorf("no native Traefik to adopt: %w", err)
+			}
+			in.UI.Info("no native Traefik found to adopt: " + err.Error())
+		} else {
+			st.Traefik = t
+			check := "the unit staying active, no ping endpoint found"
+			if t.PingURL != "" {
+				check = t.PingURL
+			}
+			in.UI.OK(fmt.Sprintf("adopted Traefik at %s (unit %s, health check: %s)", t.Binary, t.Unit, check))
+		}
+	}
+	if opts.wants(ComponentCrowdSec) {
+		if c := crowdsecRecord(st); c != nil {
+			in.UI.OK("CrowdSec is already managed by tm")
+		} else if c, err := detectCrowdSec(); err != nil || !hasCommand("cscli") {
+			if err == nil {
+				err = errors.New("cscli is not on PATH")
+			}
+			if opts.only(ComponentCrowdSec) {
+				return fmt.Errorf("no native CrowdSec to adopt: %w", err)
+			}
+			in.UI.Info("no native CrowdSec found to adopt: " + err.Error())
+		} else {
+			st.CrowdSec = c
+			in.UI.OK("adopted CrowdSec (unit " + c.Unit + ", package " + c.Package + ")")
+		}
+	}
+	return nil
+}
+
+func (in *Installer) applyPin(st *state.State, opts UpdateOptions) error {
+	if opts.Pin == "" && !opts.Unpin {
+		return nil
+	}
+	if opts.Pin != "" && opts.Unpin {
+		return errors.New("--pin cannot be combined with --unpin")
+	}
+	if opts.Component != ComponentTraefik {
+		return errors.New("--pin and --unpin apply to Traefik: run tm update traefik --pin VERSION")
+	}
+	if st.Mode.IsDocker() {
+		return errors.New("a Docker install pins Traefik through the image tag in docker-compose.yml")
+	}
+	t := traefikRecord(st)
+	if t == nil {
+		return errors.New("tm does not manage a Traefik binary on this install: run tm update traefik --adopt first")
+	}
+	if opts.Unpin {
+		t.Pin = ""
+		in.UI.OK("Traefik pin removed, updates follow the newest release in the installed major version")
+		return nil
+	}
+	v, ok := ghrelease.ParseVersion(opts.Pin)
+	if !ok || !v.Stable() {
+		return fmt.Errorf("--pin %q is not a version: use v3, v3.8 or v3.8.1", opts.Pin)
+	}
+	t.Pin = v.Label()
+	in.UI.OK("Traefik pinned to " + t.Pin)
+	return nil
+}
+
+func (in *Installer) UpdateComponents(ctx context.Context, st *state.State, opts UpdateOptions) error {
+	if opts.Component == "" {
+		opts.Component = ComponentAll
+	}
+	if !ValidComponent(opts.Component) {
+		return fmt.Errorf("unknown component %q: use %s", opts.Component, strings.Join(Components, ", "))
+	}
+	if err := in.prepare(st); err != nil {
+		return err
+	}
+	if opts.Adopt {
+		if err := in.adoptNative(st, opts); err != nil {
+			return err
+		}
+	}
+	if err := in.applyPin(st, opts); err != nil {
+		return err
+	}
+	if opts.Check {
+		in.PrintComponents(ctx, st, opts.Major)
+		return nil
+	}
+	if st.Mode.IsDocker() {
+		return in.updateDockerComponents(ctx, st, opts)
+	}
+	if opts.wants(ComponentApp) {
+		if err := in.updateApp(ctx, st); err != nil {
+			return err
+		}
+	}
+	if opts.wants(ComponentTraefik) {
+		if t := traefikRecord(st); t != nil {
+			if err := in.UpdateTraefikBinary(ctx, st, t, opts.Major); err != nil {
+				return err
+			}
+		} else if err := in.unmanaged(ComponentTraefik, opts); err != nil {
+			return err
+		}
+	}
+	if opts.wants(ComponentCrowdSec) {
+		if c := crowdsecRecord(st); c != nil {
+			if err := in.UpdateCrowdSecPackage(ctx, c, opts.Hub); err != nil {
+				if !opts.only(ComponentCrowdSec) && errors.Is(err, host.ErrPartialUpgrade) {
+					in.UI.Warn(err.Error())
+				} else {
+					return err
+				}
+			}
+		} else if err := in.unmanaged(ComponentCrowdSec, opts); err != nil {
+			return err
+		}
+	}
+	if opts.wants(ComponentApp) {
+		in.waitHealthy(ctx, st, 30*time.Second)
+	}
+	return nil
+}
+
+func (in *Installer) unmanaged(component string, opts UpdateOptions) error {
+	var found string
+	switch component {
+	case ComponentTraefik:
+		if t, err := detectTraefik(""); err == nil {
+			found = "a native Traefik at " + t.Binary + " (unit " + t.Unit + ")"
+		}
+	case ComponentCrowdSec:
+		if _, err := detectCrowdSec(); err == nil {
+			found = "a native CrowdSec (unit crowdsec)"
+		}
+	}
+	if !opts.only(component) {
+		if found != "" {
+			in.UI.Info(found + " runs here but tm does not manage it: tm update " + component + " --adopt brings it under tm")
+		}
+		return nil
+	}
+	if found != "" {
+		return fmt.Errorf("%s runs here but tm did not install it: run tm update %s --adopt to let tm update it", found, component)
+	}
+	return fmt.Errorf("tm does not manage %s on this install", component)
+}
+
+func (in *Installer) updateApp(ctx context.Context, st *state.State) error {
+	switch st.Mode {
+	case answers.ModeFullNative, answers.ModeTMNative:
+		return in.updateNative(ctx, &st.Answers)
+	case answers.ModeAgentBinary:
+		return in.updateAgentBinary(ctx)
+	}
+	return nil
+}
+
+type traefikPlan struct {
+	Current  string
+	Target   string
+	Held     string
+	UpToDate bool
+	Pinned   bool
+}
+
+func planTraefik(ctx context.Context, current, pin string, allowMajor bool) (traefikPlan, error) {
+	p := traefikPlan{Current: current}
+	cv, haveCurrent := ghrelease.ParseVersion(current)
+	if pin != "" {
+		pv, ok := ghrelease.ParseVersion(pin)
+		if !ok {
+			return p, fmt.Errorf("pinned Traefik version %q is not a version", pin)
+		}
+		p.Pinned = true
+		if pv.Exact() {
+			p.Target = pv.String()
+		} else {
+			tag, err := lineRelease(ctx, ghrelease.TraefikRepo, pv)
+			if err != nil {
+				return p, err
+			}
+			p.Target = tag
+		}
+	} else {
+		latest, err := latestRelease(ctx, ghrelease.TraefikRepo)
+		if err != nil {
+			return p, err
+		}
+		p.Target = latest
+		lv, ok := ghrelease.ParseVersion(latest)
+		if ok && haveCurrent && lv.Major > cv.Major && !allowMajor {
+			p.Held = latest
+			line, _ := ghrelease.ParseVersion(fmt.Sprintf("v%d", cv.Major))
+			tag, err := lineRelease(ctx, ghrelease.TraefikRepo, line)
+			if err != nil {
+				return p, err
+			}
+			p.Target = tag
+		}
+	}
+	tv, ok := ghrelease.ParseVersion(p.Target)
+	if !ok {
+		return p, fmt.Errorf("traefik release %q is not a version", p.Target)
+	}
+	if haveCurrent {
+		c := ghrelease.CompareVersions(tv, cv)
+		p.UpToDate = c == 0 || (c < 0 && !p.Pinned)
+	}
+	return p, nil
+}
+
+func traefikVersionOf(ctx context.Context, bin string) string {
+	out, err := outputCmd(host.Command(ctx, bin, "version"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(out, "\n") {
+		v, ok := strings.CutPrefix(strings.TrimSpace(line), "Version:")
+		if !ok {
+			continue
+		}
+		if v = strings.TrimSpace(v); v == "" {
+			return ""
+		}
+		if !strings.HasPrefix(v, "v") {
+			v = "v" + v
+		}
+		return v
+	}
+	return ""
+}
+
+func fileCaps(ctx context.Context, bin string) string {
+	if !hasCommand("getcap") {
+		return ""
+	}
+	out, err := outputCmd(host.Command(ctx, "getcap", bin))
+	if err != nil {
+		return ""
+	}
+	out = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(out), bin))
+	return strings.TrimSpace(strings.TrimPrefix(out, "="))
+}
+
+func (in *Installer) UpdateTraefikBinary(ctx context.Context, st *state.State, t *state.NativeTraefik, allowMajor bool) error {
+	in.UI.Step("Checking for a new Traefik release")
+	current := traefikVersionOf(ctx, t.Binary)
+	if current == "" {
+		current = st.TraefikVersion
+	}
+	plan, err := planTraefik(ctx, current, t.Pin, allowMajor)
+	if err != nil {
+		return err
+	}
+	if plan.Held != "" {
+		in.UI.Info("Traefik " + plan.Held + " is a new major version, tm stays on " + plan.Target + " until you run tm update traefik --major")
+	}
+	if plan.UpToDate {
+		st.TraefikVersion = current
+		if plan.Pinned {
+			in.UI.OK("Traefik " + current + " matches the pin " + t.Pin)
+		} else {
+			in.UI.OK("Traefik " + current + " is already the newest release")
+		}
+		return nil
+	}
+	if err := in.replaceTraefik(ctx, st, t, plan.Target); err != nil {
+		return err
+	}
+	if current == "" {
+		in.UI.OK("Traefik updated to " + plan.Target)
+	} else {
+		in.UI.OK("Traefik updated from " + current + " to " + plan.Target)
+	}
+	st.TraefikVersion = plan.Target
+	return nil
+}
+
+func (in *Installer) replaceTraefik(ctx context.Context, st *state.State, t *state.NativeTraefik, target string) error {
+	arch, err := hostArch()
+	if err != nil {
+		return err
+	}
+	data, err := fetchTraefik(ctx, target, arch)
+	if err != nil {
+		return err
+	}
+	bin := t.Binary
+	prev, next := bin+".prev", bin+".new"
+	caps := fileCaps(ctx, bin)
+	hadPrevious := pathExists(bin)
+	if hadPrevious {
+		if err := runCmd(host.Privileged(ctx, "cp", "-a", bin, prev)); err != nil {
+			return fmt.Errorf("keep a copy of %s: %w", bin, err)
+		}
+	}
+	if err := writeBinary(next, data, 0o755); err != nil {
+		return err
+	}
+	if hadPrevious {
+		if err := runCmd(host.Privileged(ctx, "chown", "--reference="+prev, next)); err != nil {
+			return err
+		}
+	}
+	if caps != "" {
+		if err := runCmd(host.Privileged(ctx, "setcap", caps, next)); err != nil {
+			return fmt.Errorf("restore the file capabilities %s on %s: %w", caps, bin, err)
+		}
+	}
+	if err := runCmd(host.Privileged(ctx, "mv", "-f", next, bin)); err != nil {
+		return err
+	}
+	if err := systemctl(ctx, "restart", t.Unit); err != nil {
+		return in.rollbackTraefik(ctx, st, t, target, caps, hadPrevious, err)
+	}
+	if err := in.traefikHealthy(ctx, st, t, target); err != nil {
+		return in.rollbackTraefik(ctx, st, t, target, caps, hadPrevious, err)
+	}
+	return nil
+}
+
+func (in *Installer) traefikHealthy(ctx context.Context, st *state.State, t *state.NativeTraefik, target string) error {
+	if got := traefikVersionOf(ctx, t.Binary); got != "" && got != target {
+		return fmt.Errorf("%s reports %s, expected %s", t.Binary, got, target)
+	}
+	if url := traefikPing(st, t); url != "" {
+		deadline := time.Now().Add(traefikReadyTimeout)
+		for {
+			if probe(ctx, url, "").OK {
+				return nil
+			}
+			if time.Now().After(deadline) || !sleep(ctx, time.Second) {
+				return fmt.Errorf("%s did not answer within %s", url, traefikReadyTimeout)
+			}
+		}
+	}
+	if !sleep(ctx, traefikSettle) {
+		return ctx.Err()
+	}
+	if !unitActive(ctx, t.Unit) {
+		return fmt.Errorf("%s is not active %s after the restart", t.Unit, traefikSettle)
+	}
+	return nil
+}
+
+func (in *Installer) rollbackTraefik(ctx context.Context, st *state.State, t *state.NativeTraefik, target, caps string, hadPrevious bool, cause error) error {
+	bin := t.Binary
+	prev, next := bin+".prev", bin+".new"
+	if !hadPrevious {
+		return fmt.Errorf("traefik %s is not healthy and no previous binary was kept to roll back to: %w", target, cause)
+	}
+	in.UI.Warn("Traefik " + target + " is not healthy, restoring the previous binary")
+	restore := [][]string{{"cp", "-a", prev, next}}
+	if caps != "" {
+		restore = append(restore, []string{"setcap", caps, next})
+	}
+	restore = append(restore, []string{"mv", "-f", next, bin})
+	for _, step := range restore {
+		if err := runCmd(host.Privileged(ctx, step[0], step[1:]...)); err != nil {
+			return fmt.Errorf("traefik %s is not healthy and restoring %s failed (%v): %w", target, prev, err, cause)
+		}
+	}
+	if err := systemctl(ctx, "restart", t.Unit); err != nil {
+		return fmt.Errorf("traefik %s is not healthy and the restart on the previous binary failed (%v): %w", target, err, cause)
+	}
+	prevVersion := traefikVersionOf(ctx, bin)
+	if err := in.traefikHealthy(ctx, st, t, prevVersion); err != nil {
+		return fmt.Errorf("traefik %s is not healthy and the restored binary is not healthy either (%v), check tm logs %s: %w", target, err, t.Unit, cause)
+	}
+	in.UI.OK("Previous Traefik binary restored and healthy")
+	return fmt.Errorf("traefik %s failed its health check, so the previous binary was restored and is running again: %w", target, cause)
+}
+
+func crowdsecVersion(ctx context.Context) string {
+	out, err := outputCmd(host.Command(ctx, "cscli", "version"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(out, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if ok && strings.EqualFold(strings.TrimSpace(k), "version") {
+			v = strings.TrimSpace(v)
+			if i := strings.IndexAny(v, "-+ "); i > 0 {
+				v = v[:i]
+			}
+			return v
+		}
+	}
+	return ""
+}
+
+func (in *Installer) UpdateCrowdSecPackage(ctx context.Context, c *state.NativeCrowdSec, hub bool) error {
+	in.UI.Step("Updating CrowdSec")
+	pm, err := packageManager()
+	if err != nil {
+		return err
+	}
+	args, err := host.UpgradePackageArgs(pm, c.Package)
+	if err != nil {
+		if errors.Is(err, host.ErrPartialUpgrade) {
+			return fmt.Errorf("%w: update CrowdSec with a full system upgrade (sudo pacman -Syu), then run tm update crowdsec --check", err)
+		}
+		return err
+	}
+	before := crowdsecVersion(ctx)
+	if pm == "apt-get" {
+		if err := runCmd(host.Privileged(ctx, "apt-get", "update", "-qq")); err != nil {
+			return err
+		}
+	}
+	if err := runCmd(host.Privileged(ctx, args[0], args[1:]...)); err != nil {
+		return fmt.Errorf("upgrade the %s package: %w", c.Package, err)
+	}
+	after := crowdsecVersion(ctx)
+	changed := after != before
+	if changed {
+		if err := systemctl(ctx, "restart", c.Unit); err != nil {
+			return err
+		}
+	}
+	if hub {
+		for _, step := range [][]string{{"cscli", "hub", "update"}, {"cscli", "hub", "upgrade"}} {
+			if err := runCmd(host.Privileged(ctx, step[0], step[1:]...)); err != nil {
+				return fmt.Errorf("%s: %w", strings.Join(step, " "), err)
+			}
+		}
+		in.UI.OK("CrowdSec hub index and items upgraded")
+		if !changed {
+			if err := systemctl(ctx, "reload", c.Unit); err != nil {
+				if err := systemctl(ctx, "restart", c.Unit); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if !in.waitCrowdSecReady(ctx, crowdsecReadyTimeout) {
+		return fmt.Errorf("crowdsec %s is installed but cscli lapi status does not answer, check tm logs %s", after, c.Unit)
+	}
+	switch {
+	case changed && before != "":
+		in.UI.OK("CrowdSec updated from " + before + " to " + after)
+	case changed:
+		in.UI.OK("CrowdSec updated to " + after)
+	default:
+		in.UI.OK("CrowdSec " + after + " is already the newest packaged version")
+	}
+	return nil
+}
+
+func (in *Installer) composeImages(st *state.State) map[string]string {
+	data, err := host.ReadFile(in.composeFile(st))
+	if err != nil {
+		return nil
+	}
+	images, err := state.ServiceImages(data)
+	if err != nil {
+		return nil
+	}
+	return images
+}
+
+func composeService(images map[string]string, component string) (string, string) {
+	if img, ok := images[component]; ok {
+		return component, img
+	}
+	for name, img := range images {
+		if imageBase(img) == component {
+			return name, img
+		}
+	}
+	return "", ""
+}
+
+func imageBase(image string) string {
+	name := image
+	if i := strings.Index(name, "@"); i >= 0 {
+		name = name[:i]
+	}
+	slash := strings.LastIndex(name, "/")
+	if i := strings.LastIndex(name, ":"); i > slash {
+		name = name[:i]
+	}
+	return name[slash+1:]
+}
+
+func pinnedTag(image string) string {
+	if strings.Contains(image, "@") {
+		return image[strings.Index(image, "@")+1:]
+	}
+	tag := state.ImageTag(image)
+	if tag == "" || tag == "latest" || strings.Contains(tag, "$") {
+		return ""
+	}
+	return tag
+}
+
+func (in *Installer) updateDockerComponents(ctx context.Context, st *state.State, opts UpdateOptions) error {
+	images := in.composeImages(st)
+	var services []string
+	for _, c := range []string{ComponentTraefik, ComponentCrowdSec} {
+		if !opts.wants(c) {
+			continue
+		}
+		svc, img := composeService(images, c)
+		if svc == "" {
+			if opts.only(c) {
+				return fmt.Errorf("%s is not part of this install's docker-compose.yml, so tm does not update it", c)
+			}
+			continue
+		}
+		if tag := pinnedTag(img); tag != "" {
+			in.UI.Warn(fmt.Sprintf("%s is pinned to %s in docker-compose.yml, so a pull keeps that version: change the tag to move to a newer release", svc, img))
+		}
+		services = append(services, svc)
+	}
+	if opts.only(ComponentApp) {
+		for _, name := range []string{"traefik-manager", "traefik-manager-agent"} {
+			if svc, _ := composeService(images, name); svc != "" {
+				services = append(services, svc)
+			}
+		}
+		if len(services) == 0 {
+			return errors.New("no traefik-manager or traefik-manager-agent service in docker-compose.yml")
+		}
+	}
+	pull, up := []string{"pull"}, []string{"up", "-d"}
+	if !opts.only(ComponentAll) {
+		pull = append(pull, services...)
+		up = append(up, services...)
+	}
+	in.UI.Step("Pulling images")
+	if err := in.compose(ctx, st.Dir, pull...); err != nil {
+		return err
+	}
+	in.UI.Step("Recreating services")
+	if err := in.compose(ctx, st.Dir, up...); err != nil {
+		return err
+	}
+	in.UI.OK("Services updated")
+	if opts.Hub && opts.wants(ComponentCrowdSec) {
+		if svc, _ := composeService(images, ComponentCrowdSec); svc != "" {
+			for _, step := range [][]string{{"cscli", "hub", "update"}, {"cscli", "hub", "upgrade"}} {
+				if err := in.compose(ctx, st.Dir, append([]string{"exec", "-T", svc}, step...)...); err != nil {
+					return err
+				}
+			}
+			in.UI.OK("CrowdSec hub index and items upgraded")
+		}
+	}
+	if opts.wants(ComponentApp) {
+		in.waitHealthy(ctx, st, 30*time.Second)
+	}
+	return nil
+}
+
+type ComponentReport struct {
+	Name      string
+	Source    string
+	Installed string
+	Latest    string
+	Note      string
+	Available bool
+}
+
+func (in *Installer) ComponentReports(ctx context.Context, st *state.State, allowMajor bool) []ComponentReport {
+	var out []ComponentReport
+	if st.Mode.IsDocker() {
+		images := in.composeImages(st)
+		for _, c := range []struct{ key, name string }{{ComponentTraefik, "Traefik"}, {ComponentCrowdSec, "CrowdSec"}} {
+			svc, img := composeService(images, c.key)
+			if svc == "" {
+				continue
+			}
+			r := ComponentReport{Name: c.name, Installed: img}
+			if tag := pinnedTag(img); tag != "" {
+				r.Note = "pinned in docker-compose.yml"
+			} else {
+				r.Note = "tm update pulls the newest " + img
+			}
+			out = append(out, r)
+		}
+		return out
+	}
+	if t := traefikRecord(st); t != nil {
+		r := ComponentReport{Name: "Traefik", Source: t.Binary + " (unit " + t.Unit + ")"}
+		r.Installed = traefikVersionOf(ctx, t.Binary)
+		if r.Installed == "" {
+			r.Installed = st.TraefikVersion
+		}
+		plan, err := planTraefik(ctx, r.Installed, t.Pin, allowMajor)
+		switch {
+		case err != nil:
+			r.Note = "latest unknown: " + err.Error()
+		default:
+			r.Latest = plan.Target
+			r.Available = !plan.UpToDate
+			var notes []string
+			if t.Pin != "" {
+				notes = append(notes, "pinned to "+t.Pin)
+			}
+			if plan.Held != "" {
+				notes = append(notes, plan.Held+" needs --major")
+			}
+			r.Note = strings.Join(notes, ", ")
+		}
+		out = append(out, r)
+	} else if t, err := detectTraefik(""); err == nil {
+		out = append(out, ComponentReport{Name: "Traefik", Source: t.Binary + " (unit " + t.Unit + ")", Installed: traefikVersionOf(ctx, t.Binary), Note: "not managed by tm, tm update traefik --adopt"})
+	}
+	if c := crowdsecRecord(st); c != nil {
+		out = append(out, crowdsecReport(ctx, c, ""))
+	} else if _, err := detectCrowdSec(); err == nil && hasCommand("cscli") {
+		out = append(out, crowdsecReport(ctx, &state.NativeCrowdSec{Unit: crowdsecUnit, Package: crowdsecPackage}, "not managed by tm, tm update crowdsec --adopt"))
+	}
+	return out
+}
+
+func crowdsecReport(ctx context.Context, c *state.NativeCrowdSec, note string) ComponentReport {
+	r := ComponentReport{Name: "CrowdSec", Source: "package " + c.Package + " (unit " + c.Unit + ")", Installed: crowdsecVersion(ctx), Note: note}
+	pm, err := packageManager()
+	if err != nil {
+		return r
+	}
+	args := host.CandidateVersionArgs(pm, c.Package)
+	if args == nil {
+		if r.Note == "" {
+			r.Note = "tm update crowdsec upgrades it through " + pm
+		}
+		return r
+	}
+	out, _ := outputCmd(host.Command(ctx, args[0], args[1:]...))
+	installed, candidate := host.ParseCandidateVersion(pm, c.Package, out)
+	switch pm {
+	case "apt-get":
+		if candidate != "" {
+			r.Latest = candidate
+			r.Available = installed != "" && installed != candidate
+			if installed != "" {
+				r.Source += ", package " + installed
+			}
+		}
+	default:
+		if candidate != "" {
+			r.Latest = candidate
+			r.Available = true
+		}
+	}
+	return r
+}
+
+func (in *Installer) PrintComponents(ctx context.Context, st *state.State, allowMajor bool) {
+	lookup, cancel := context.WithTimeout(ctx, statusLookupTimeout)
+	defer cancel()
+	reports := in.ComponentReports(lookup, st, allowMajor)
+	if len(reports) == 0 {
+		return
+	}
+	u := in.UI
+	u.Heading("Components")
+	for _, r := range reports {
+		u.KV(r.Name, componentLine(r))
+	}
+}
+
+func componentLine(r ComponentReport) string {
+	line := r.Installed
+	if line == "" {
+		line = "version unknown"
+	}
+	if r.Latest != "" {
+		if r.Available {
+			line += "  " + ui.WarnStyle.Render("update available: "+r.Latest)
+		} else {
+			line += "  " + ui.OKStyle.Render("up to date")
+		}
+	}
+	var muted []string
+	if r.Note != "" {
+		muted = append(muted, r.Note)
+	}
+	if r.Source != "" {
+		muted = append(muted, r.Source)
+	}
+	if len(muted) > 0 {
+		line += "  " + ui.MutedStyle.Render(strings.Join(muted, ", "))
+	}
+	return line
+}

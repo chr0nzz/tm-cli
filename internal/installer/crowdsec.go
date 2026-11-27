@@ -116,7 +116,7 @@ func (in *Installer) installCrowdSecPackage(ctx context.Context, a *answers.Answ
 	if err := host.Systemctl(ctx, "enable", "--now", crowdsecUnit); err != nil {
 		return err
 	}
-	if !in.waitCrowdSecReady(ctx, 60*time.Second) {
+	if !in.waitCrowdSecReady(ctx, crowdsecReadyTimeout) {
 		return fmt.Errorf("crowdsec started but its local API did not answer cscli lapi status within 60s")
 	}
 	in.UI.OK("CrowdSec service enabled and running")
@@ -126,7 +126,7 @@ func (in *Installer) installCrowdSecPackage(ctx context.Context, a *answers.Answ
 func (in *Installer) waitCrowdSecReady(ctx context.Context, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for {
-		if _, err := host.Output(host.Privileged(ctx, "cscli", "lapi", "status")); err == nil {
+		if _, err := outputCmd(host.Privileged(ctx, "cscli", "lapi", "status")); err == nil {
 			return true
 		}
 		if time.Now().After(deadline) || !sleep(ctx, 2*time.Second) {
