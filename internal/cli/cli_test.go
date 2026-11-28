@@ -165,3 +165,17 @@ func TestUninstallWithoutAnInstallMentionsSelf(t *testing.T) {
 		t.Fatalf("the not-found error must point at --self, got %v", err)
 	}
 }
+
+func TestUpdateRejectsUnknownComponentAndFlagMixes(t *testing.T) {
+	cases := map[string][]string{
+		"unknown component":  {"update", "nginx"},
+		"cannot be combined": {"update", "traefik", "--pin", "v3", "--unpin"},
+		"apply to Traefik":   {"update", "crowdsec", "--pin", "v3"},
+	}
+	for want, args := range cases {
+		_, err := run(t, args...)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%v: expected %q, got %v", args, want, err)
+		}
+	}
+}

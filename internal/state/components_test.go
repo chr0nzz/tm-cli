@@ -1,0 +1,124 @@
+package state
+
+import (
+	"errors"
+	"path/filepath"
+	"testing"
+)
+
+func fakeUnitDirs(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	saved := unitDirs
+	savedCfg := defaultStaticConfigs
+	unitDirs = []string{filepath.Join(root, "etc"), filepath.Join(root, "lib")}
+	defaultStaticConfigs = []string{filepath.Join(root, "traefik", "traefik.yml")}
+	t.Cleanup(func() {
+		unitDirs = saved
+		defaultStaticConfigs = savedCfg
+	})
+	return root
+}
+
+func TestDetectNativeTraefikFromUnitAndStatic(t *testing.T) {
+	root := fakeUnitDirs(t)
+	bin := writeTemp(t, root, "bin/traefik", "binary")
+	cfg := writeTemp(t, root, "conf/static.yml", "ping:\n  entryPoint: health\nentryPoints:\n  web:\n    address: \":80\"\n  health:\n    address: \"127.0.0.1:8082\"\n")
+	writeTemp(t, root, "lib/traefik.service", "[Service]\nExecStart="+bin+" --configFile "+cfg+"\nRestart=always\n")
+	tr, err := DetectNativeTraefik("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr.Binary != bin || tr.Unit != "traefik" || tr.ConfigFile != cfg || !tr.Adopted {
+		t.Fatalf("detected %+v", tr)
+	}
+	if tr.PingURL != "http://127.0.0.1:8082/ping" {
+		t.Fatalf("ping %q", tr.PingURL)
+	}
+}
+
+func TestDetectNativeTraefikDefaultsAndFlags(t *testing.T) {
+	root := fakeUnitDirs(t)
+	bin := writeTemp(t, root, "bin/traefik", "binary")
+	writeTemp(t, root, "traefik/traefik.yml", "ping: {}\napi:\n  dashboard: true\n")
+	writeTemp(t, root, "etc/traefik.service", "[Service]\nExecStart=-"+bin+"\n")
+	tr, err := DetectNativeTraefik("traefik")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr.PingURL != "http://127.0.0.1:8080/ping" {
+		t.Fatalf("default traefik entrypoint expected, got %q", tr.PingURL)
+	}
+	writeTemp(t, root, "etc/traefik.service", "[Service]\nExecStart="+bin+" --ping=true --entrypoints.traefik.address=0.0.0.0:9000\n")
+	tr, err = DetectNativeTraefik("")
+	if err != nil || tr.PingURL != "http://127.0.0.1:9000/ping" {
+		t.Fatalf("flags must win: %+v %v", tr, err)
+	}
+	writeTemp(t, root, "traefik/traefik.yml", "api: {}\n")
+	writeTemp(t, root, "etc/traefik.service", "[Service]\nExecStart="+bin+"\n")
+	tr, err = DetectNativeTraefik("")
+	if err != nil || tr.PingURL != "" {
+		t.Fatalf("no ping configured means no ping URL: %+v %v", tr, err)
+	}
+}
+
+func TestDetectNativeTraefikRejects(t *testing.T) {
+	root := fakeUnitDirs(t)
+	if _, err := DetectNativeTraefik(""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing unit must be ErrNotFound, got %v", err)
+	}
+	writeTemp(t, root, "etc/traefik.service", "[Service]\nExecStart=traefik\n")
+	if _, err := DetectNativeTraefik(""); err == nil {
+		t.Fatal("relative binary must be refused")
+	}
+	writeTemp(t, root, "etc/traefik.service", "[Service]\nExecStart=/nonexistent/traefik\n")
+	if _, err := DetectNativeTraefik(""); err == nil {
+		t.Fatal("missing binary must be refused")
+	}
+	other := writeTemp(t, root, "bin/docker", "binary")
+	writeTemp(t, root, "etc/traefik.service", "[Service]\nExecStart="+other+" run traefik\n")
+	if _, err := DetectNativeTraefik(""); err == nil {
+		t.Fatal("a unit that runs something else must be refused")
+	}
+}
+
+func TestDetectNativeCrowdSec(t *testing.T) {
+	root := fakeUnitDirs(t)
+	if _, err := DetectNativeCrowdSec(); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+	writeTemp(t, root, "lib/crowdsec.service", "[Service]\nExecStart=/usr/bin/crowdsec -c /etc/crowdsec/config.yaml\n")
+	c, err := DetectNativeCrowdSec()
+	if err != nil || c.Unit != "crowdsec" || c.Package != "crowdsec" || !c.Adopted {
+		t.Fatalf("detected %+v %v", c, err)
+	}
+}
+
+func TestComponentRecordsRoundTrip(t *testing.T) {
+	isolate(t)
+	dir := t.TempDir()
+	st := New(fullAnswers(dir), "test", "docker compose")
+	st.Path = filepath.Join(dir, "state.yml")
+	st.Traefik = &NativeTraefik{Binary: "/usr/local/bin/traefik", Unit: "traefik", Pin: "v3.8", Adopted: true}
+	st.CrowdSec = &NativeCrowdSec{Unit: "crowdsec", Package: "crowdsec", Adopted: true}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(st.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Traefik == nil || *got.Traefik != *st.Traefik || got.CrowdSec == nil || *got.CrowdSec != *st.CrowdSec {
+		t.Fatalf("round trip lost the component records: %+v %+v", got.Traefik, got.CrowdSec)
+	}
+}
+
+func TestServiceImages(t *testing.T) {
+	images, err := ServiceImages([]byte("services:\n  traefik:\n    image: traefik:v3.1\n  app:\n    build: .\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if images["traefik"] != "traefik:v3.1" || images["app"] != "" {
+		t.Fatalf("images %v", images)
+	}
+}

@@ -525,3 +525,38 @@ func TestPackageManagerPrefersApt(t *testing.T) {
 		t.Fatal("a host with no package manager must report an error")
 	}
 }
+
+func TestUpgradePackageArgs(t *testing.T) {
+	cases := map[string]string{
+		"apt-get": "apt-get install -y --only-upgrade crowdsec",
+		"dnf":     "dnf upgrade -y crowdsec",
+		"yum":     "yum upgrade -y crowdsec",
+		"zypper":  "zypper --non-interactive update crowdsec",
+	}
+	for pm, want := range cases {
+		args, err := UpgradePackageArgs(pm, "crowdsec")
+		if err != nil || strings.Join(args, " ") != want {
+			t.Errorf("UpgradePackageArgs(%s) = %v %v, want %s", pm, args, err, want)
+		}
+	}
+	if _, err := UpgradePackageArgs("pacman", "crowdsec"); !errors.Is(err, ErrPartialUpgrade) {
+		t.Errorf("pacman must refuse a partial upgrade, got %v", err)
+	}
+}
+
+func TestParseCandidateVersion(t *testing.T) {
+	apt := "crowdsec:\n  Installed: 1.6.3\n  Candidate: 1.6.4\n  Version table:\n *** 1.6.3 500\n"
+	if i, c := ParseCandidateVersion("apt-get", "crowdsec", apt); i != "1.6.3" || c != "1.6.4" {
+		t.Errorf("apt policy parsed as %q %q", i, c)
+	}
+	if i, c := ParseCandidateVersion("apt-get", "crowdsec", "crowdsec:\n  Installed: (none)\n  Candidate: 1.6.4\n"); i != "" || c != "1.6.4" {
+		t.Errorf("apt (none) parsed as %q %q", i, c)
+	}
+	dnf := "\ncrowdsec.x86_64    1.6.4-1    crowdsec_crowdsec\n"
+	if _, c := ParseCandidateVersion("dnf", "crowdsec", dnf); c != "1.6.4-1" {
+		t.Errorf("dnf check-update parsed as %q", c)
+	}
+	if _, c := ParseCandidateVersion("dnf", "crowdsec", ""); c != "" {
+		t.Errorf("no dnf update parsed as %q", c)
+	}
+}

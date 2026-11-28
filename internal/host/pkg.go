@@ -3,6 +3,7 @@ package host
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -57,4 +58,64 @@ func InstallPackage(ctx context.Context, pkg string) error {
 		}
 	}
 	return Run(Privileged(ctx, args[0], args[1:]...))
+}
+
+var ErrPartialUpgrade = errors.New("pacman does not support upgrading one package on its own")
+
+func UpgradePackageArgs(pm, pkg string) ([]string, error) {
+	switch pm {
+	case "apt-get":
+		return []string{"apt-get", "install", "-y", "--only-upgrade", pkg}, nil
+	case "dnf", "yum":
+		return []string{pm, "upgrade", "-y", pkg}, nil
+	case "zypper":
+		return []string{"zypper", "--non-interactive", "update", pkg}, nil
+	case "pacman":
+		return nil, ErrPartialUpgrade
+	}
+	return nil, fmt.Errorf("no upgrade command for package manager %s", pm)
+}
+
+func CandidateVersionArgs(pm, pkg string) []string {
+	switch pm {
+	case "apt-get":
+		return []string{"apt-cache", "policy", pkg}
+	case "dnf", "yum":
+		return []string{pm, "-q", "check-update", pkg}
+	}
+	return nil
+}
+
+func ParseCandidateVersion(pm, pkg, out string) (installed, candidate string) {
+	switch pm {
+	case "apt-get":
+		for _, line := range strings.Split(out, "\n") {
+			k, v, ok := strings.Cut(strings.TrimSpace(line), ":")
+			if !ok {
+				continue
+			}
+			v = strings.TrimSpace(v)
+			if v == "(none)" {
+				v = ""
+			}
+			switch k {
+			case "Installed":
+				if installed == "" {
+					installed = v
+				}
+			case "Candidate":
+				if candidate == "" {
+					candidate = v
+				}
+			}
+		}
+	case "dnf", "yum":
+		for _, line := range strings.Split(out, "\n") {
+			f := strings.Fields(line)
+			if len(f) >= 2 && (f[0] == pkg || strings.HasPrefix(f[0], pkg+".")) {
+				candidate = f[1]
+			}
+		}
+	}
+	return installed, candidate
 }
