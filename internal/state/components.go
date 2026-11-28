@@ -1,0 +1,209 @@
+package state
+
+import (
+	"fmt"
+	"net"
+	"path/filepath"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+type NativeTraefik struct {
+	Binary     string `yaml:"binary"`
+	Unit       string `yaml:"unit"`
+	ConfigFile string `yaml:"config_file,omitempty"`
+	PingURL    string `yaml:"ping_url,omitempty"`
+	Pin        string `yaml:"pin,omitempty"`
+	Adopted    bool   `yaml:"adopted,omitempty"`
+}
+
+type NativeCrowdSec struct {
+	Unit    string `yaml:"unit"`
+	Package string `yaml:"package"`
+	Adopted bool   `yaml:"adopted,omitempty"`
+}
+
+var unitDirs = []string{"/etc/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system"}
+
+var defaultStaticConfigs = []string{"/etc/traefik/traefik.yml", "/etc/traefik/traefik.yaml", "/etc/traefik/traefik.toml"}
+
+func findUnit(name string) (string, []byte, bool) {
+	for _, dir := range unitDirs {
+		p := filepath.Join(dir, name+".service")
+		if !exists(p) {
+			continue
+		}
+		data, err := readFile(p)
+		if err != nil {
+			continue
+		}
+		return p, data, true
+	}
+	return "", nil, false
+}
+
+func DetectNativeTraefik(unitName string) (*NativeTraefik, error) {
+	if unitName == "" {
+		unitName = "traefik"
+	}
+	unitPath, data, ok := findUnit(unitName)
+	if !ok {
+		return nil, fmt.Errorf("%w: no %s.service unit in %s", ErrNotFound, unitName, strings.Join(unitDirs, ", "))
+	}
+	args := splitQuoted(parseUnit(data).first("ExecStart"))
+	if len(args) == 0 {
+		return nil, fmt.Errorf("%s has no ExecStart", unitPath)
+	}
+	bin := strings.TrimLeft(args[0], "@-:+!")
+	if !filepath.IsAbs(bin) {
+		return nil, fmt.Errorf("%s starts %q, tm needs an absolute path to the Traefik binary", unitPath, bin)
+	}
+	if !exists(bin) {
+		return nil, fmt.Errorf("%s starts %s, which does not exist", unitPath, bin)
+	}
+	if filepath.Base(bin) != "traefik" {
+		return nil, fmt.Errorf("%s starts %s, which does not look like a Traefik binary", unitPath, bin)
+	}
+	flags := parseFlags(args[1:])
+	cfg := flags["configfile"]
+	if cfg == "" {
+		for _, p := range defaultStaticConfigs {
+			if exists(p) {
+				cfg = p
+				break
+			}
+		}
+	}
+	t := &NativeTraefik{Binary: bin, Unit: unitName, ConfigFile: cfg, Adopted: true}
+	t.PingURL = pingURL(cfg, flags)
+	return t, nil
+}
+
+func parseFlags(args []string) map[string]string {
+	out := map[string]string{}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !strings.HasPrefix(a, "--") {
+			continue
+		}
+		k, v, ok := strings.Cut(strings.TrimPrefix(a, "--"), "=")
+		k = strings.ToLower(k)
+		if !ok {
+			if k == "configfile" && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+				v = args[i+1]
+				i++
+			} else {
+				v = "true"
+			}
+		}
+		out[k] = v
+	}
+	return out
+}
+
+type staticPing struct {
+	ping       bool
+	entryPoint string
+	addresses  map[string]string
+}
+
+func readStaticPing(path string) staticPing {
+	sp := staticPing{addresses: map[string]string{}}
+	if path == "" || strings.HasSuffix(path, ".toml") {
+		return sp
+	}
+	data, err := readFile(path)
+	if err != nil {
+		return sp
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return sp
+	}
+	for k, v := range doc {
+		switch strings.ToLower(k) {
+		case "ping":
+			sp.ping = v != false
+			if m, ok := v.(map[string]any); ok {
+				for pk, pv := range m {
+					if strings.EqualFold(pk, "entrypoint") {
+						sp.entryPoint = fmt.Sprint(pv)
+					}
+				}
+			}
+		case "entrypoints":
+			m, _ := v.(map[string]any)
+			for name, ep := range m {
+				em, _ := ep.(map[string]any)
+				for ek, ev := range em {
+					if strings.EqualFold(ek, "address") {
+						sp.addresses[strings.ToLower(name)] = fmt.Sprint(ev)
+					}
+				}
+			}
+		}
+	}
+	return sp
+}
+
+func pingURL(configFile string, flags map[string]string) string {
+	sp := readStaticPing(configFile)
+	for k, v := range flags {
+		switch {
+		case k == "ping":
+			sp.ping = v != "false"
+		case k == "ping.entrypoint":
+			sp.ping = true
+			sp.entryPoint = v
+		case strings.HasPrefix(k, "entrypoints.") && strings.HasSuffix(k, ".address"):
+			name := strings.TrimSuffix(strings.TrimPrefix(k, "entrypoints."), ".address")
+			sp.addresses[name] = v
+		}
+	}
+	if !sp.ping {
+		return ""
+	}
+	ep := strings.ToLower(sp.entryPoint)
+	if ep == "" {
+		ep = "traefik"
+	}
+	addr, ok := sp.addresses[ep]
+	if !ok {
+		if ep != "traefik" {
+			return ""
+		}
+		addr = ":8080"
+	}
+	h, port, err := net.SplitHostPort(strings.SplitN(addr, "/", 2)[0])
+	if err != nil || port == "" {
+		return ""
+	}
+	if h == "" || h == "0.0.0.0" || h == "::" {
+		h = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(h, port) + "/ping"
+}
+
+func DetectNativeCrowdSec() (*NativeCrowdSec, error) {
+	if _, _, ok := findUnit("crowdsec"); !ok {
+		return nil, fmt.Errorf("%w: no crowdsec.service unit in %s", ErrNotFound, strings.Join(unitDirs, ", "))
+	}
+	return &NativeCrowdSec{Unit: "crowdsec", Package: "crowdsec", Adopted: true}, nil
+}
+
+func ImageTag(image string) string { return imageTag(image) }
+
+func ServiceImages(data []byte) (map[string]string, error) {
+	c, err := parseCompose(data)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for name, s := range c.Services {
+		if s != nil {
+			out[name] = s.Image
+		}
+	}
+	return out, nil
+}

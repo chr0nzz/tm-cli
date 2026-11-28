@@ -46,11 +46,35 @@ func newStatusCmd() *cobra.Command {
 func newUpdateCmd() *cobra.Command {
 	var channel string
 	var force bool
+	opts := installer.UpdateOptions{}
 	cmd := &cobra.Command{
-		Use:   "update",
-		Short: "Update to the latest images, code, or agent binary and restart",
-		Args:  cobra.NoArgs,
+		Use:   "update [all|app|traefik|crowdsec]",
+		Short: "Update the install, plus the Traefik and CrowdSec tm manages, and restart",
+		Long: `Updates Traefik Manager or the agent (app), and the Traefik and CrowdSec that tm manages.
+
+With no argument everything tm manages is updated. Name one component to update only that.
+Docker installs pull and recreate the matching services. Linux service and agent binary installs
+replace the Traefik binary (checksum verified, rolled back if unhealthy) and upgrade the crowdsec
+package. A Traefik or CrowdSec that tm did not install is brought under tm with --adopt.`,
+		Args:      cobra.MaximumNArgs(1),
+		ValidArgs: installer.Components,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts.Component = installer.ComponentAll
+			if len(args) == 1 {
+				opts.Component = args[0]
+			}
+			if !installer.ValidComponent(opts.Component) {
+				return fmt.Errorf("unknown component %q: use all, app, traefik or crowdsec", opts.Component)
+			}
+			if opts.Pin != "" && opts.Unpin {
+				return errors.New("--pin cannot be combined with --unpin")
+			}
+			if (opts.Pin != "" || opts.Unpin) && opts.Component != installer.ComponentTraefik {
+				return errors.New("--pin and --unpin apply to Traefik: run tm update traefik --pin VERSION")
+			}
+			if channel != "" && opts.Check {
+				return errors.New("--channel cannot be combined with --check")
+			}
 			ctx, cancel := signalContext()
 			defer cancel()
 			u := ui.New()
@@ -65,17 +89,34 @@ func newUpdateCmd() *cobra.Command {
 					return err
 				}
 			}
-			if err := inst.Update(ctx, st); err != nil {
+			if err := inst.UpdateComponents(ctx, st, opts); err != nil {
+				if opts.Adopt || opts.Pin != "" || opts.Unpin {
+					if serr := st.Save(); serr != nil {
+						u.Warn("could not save tm state: " + serr.Error())
+					}
+				}
 				return err
+			}
+			if opts.Check && !opts.Adopt && opts.Pin == "" && !opts.Unpin {
+				return nil
 			}
 			if err := st.Save(); err != nil {
 				u.Warn("could not save tm state: " + err.Error())
+			}
+			if opts.Check {
+				return nil
 			}
 			return inst.Status(ctx, st)
 		},
 	}
 	cmd.Flags().StringVar(&channel, "channel", "", "switch release channel: stable or beta")
 	cmd.Flags().BoolVar(&force, "force", false, "reinstall dependencies and rebuild assets even when nothing changed")
+	cmd.Flags().BoolVar(&opts.Check, "check", false, "show installed and latest versions, change nothing")
+	cmd.Flags().BoolVar(&opts.Major, "major", false, "allow Traefik to move to a new major version")
+	cmd.Flags().StringVar(&opts.Pin, "pin", "", "keep Traefik on this version or line (v3, v3.8 or v3.8.1)")
+	cmd.Flags().BoolVar(&opts.Unpin, "unpin", false, "remove the Traefik pin")
+	cmd.Flags().BoolVar(&opts.Adopt, "adopt", false, "let tm manage a native Traefik or CrowdSec it did not install")
+	cmd.Flags().BoolVar(&opts.Hub, "hub", false, "also run cscli hub update and cscli hub upgrade")
 	_ = cmd.Flags().MarkHidden("channel")
 	return cmd
 }

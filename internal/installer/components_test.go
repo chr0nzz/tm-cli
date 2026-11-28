@@ -1,0 +1,521 @@
+package installer
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/chr0nzz/tm-cli/internal/answers"
+	"github.com/chr0nzz/tm-cli/internal/ghrelease"
+	"github.com/chr0nzz/tm-cli/internal/host"
+	"github.com/chr0nzz/tm-cli/internal/state"
+	"github.com/chr0nzz/tm-cli/internal/ui"
+)
+
+type fakeHost struct {
+	t        *testing.T
+	ran      []string
+	outputs  func(args string) (string, error)
+	onRun    func(args string) error
+	written  map[string][]byte
+	existing map[string]bool
+}
+
+func cmdline(cmd *exec.Cmd) string {
+	args := cmd.Args
+	if len(args) > 0 && args[0] == "sudo" {
+		args = args[1:]
+	}
+	return strings.Join(args, " ")
+}
+
+func newFakeHost(t *testing.T) *fakeHost {
+	t.Helper()
+	f := &fakeHost{t: t, written: map[string][]byte{}, existing: map[string]bool{}}
+	saved := []any{runCmd, outputCmd, hasCommand, pathExists, writeBinary, hostArch, packageManager, latestRelease, lineRelease, fetchTraefik, detectTraefik, detectCrowdSec, traefikReadyTimeout, traefikSettle, crowdsecReadyTimeout}
+	runCmd = func(cmd *exec.Cmd) error {
+		line := cmdline(cmd)
+		f.ran = append(f.ran, line)
+		if f.onRun != nil {
+			return f.onRun(line)
+		}
+		return nil
+	}
+	outputCmd = func(cmd *exec.Cmd) (string, error) {
+		line := cmdline(cmd)
+		if f.outputs != nil {
+			return f.outputs(line)
+		}
+		return "", errors.New("no output for " + line)
+	}
+	hasCommand = func(name string) bool { return name == "getcap" || name == "cscli" }
+	pathExists = func(p string) bool { return f.existing[p] }
+	writeBinary = func(p string, data []byte, mode os.FileMode) error {
+		f.written[p] = data
+		f.ran = append(f.ran, "write "+p)
+		return nil
+	}
+	hostArch = func() (string, error) { return "amd64", nil }
+	packageManager = func() (string, error) { return "apt-get", nil }
+	fetchTraefik = func(ctx context.Context, version, arch string) ([]byte, error) {
+		return []byte("traefik " + version + " " + arch), nil
+	}
+	detectTraefik = func(string) (*state.NativeTraefik, error) { return nil, state.ErrNotFound }
+	detectCrowdSec = func() (*state.NativeCrowdSec, error) { return nil, state.ErrNotFound }
+	traefikReadyTimeout = 200 * time.Millisecond
+	traefikSettle = 0
+	crowdsecReadyTimeout = 0
+	t.Cleanup(func() {
+		runCmd = saved[0].(func(*exec.Cmd) error)
+		outputCmd = saved[1].(func(*exec.Cmd) (string, error))
+		hasCommand = saved[2].(func(string) bool)
+		pathExists = saved[3].(func(string) bool)
+		writeBinary = saved[4].(func(string, []byte, os.FileMode) error)
+		hostArch = saved[5].(func() (string, error))
+		packageManager = saved[6].(func() (string, error))
+		latestRelease = saved[7].(func(context.Context, string) (string, error))
+		lineRelease = saved[8].(func(context.Context, string, ghrelease.Version) (string, error))
+		fetchTraefik = saved[9].(func(context.Context, string, string) ([]byte, error))
+		detectTraefik = saved[10].(func(string) (*state.NativeTraefik, error))
+		detectCrowdSec = saved[11].(func() (*state.NativeCrowdSec, error))
+		traefikReadyTimeout = saved[12].(time.Duration)
+		traefikSettle = saved[13].(time.Duration)
+		crowdsecReadyTimeout = saved[14].(time.Duration)
+	})
+	return f
+}
+
+func releases(latest string, tags ...string) {
+	latestRelease = func(context.Context, string) (string, error) { return latest, nil }
+	lineRelease = func(_ context.Context, _ string, line ghrelease.Version) (string, error) {
+		if tag, ok := ghrelease.NewestInLine(tags, line); ok {
+			return tag, nil
+		}
+		return "", errors.New("no release in line")
+	}
+}
+
+func (f *fakeHost) index(want string) int {
+	for i, l := range f.ran {
+		if l == want {
+			return i
+		}
+	}
+	return -1
+}
+
+func (f *fakeHost) mustRun(want ...string) {
+	f.t.Helper()
+	last := -1
+	for _, w := range want {
+		i := f.index(w)
+		if i < 0 {
+			f.t.Fatalf("expected %q to run, ran:\n%s", w, strings.Join(f.ran, "\n"))
+		}
+		if i < last {
+			f.t.Fatalf("expected %q after the previous step, ran:\n%s", w, strings.Join(f.ran, "\n"))
+		}
+		last = i
+	}
+}
+
+func agentBinaryState(t *testing.T) *state.State {
+	t.Helper()
+	a := answers.Defaults(answers.ModeAgentBinary)
+	a.Finalize()
+	return state.New(a, "test", "")
+}
+
+func TestPlanTraefik(t *testing.T) {
+	newFakeHost(t)
+	tags := []string{"v4.0.0", "v3.9.1", "v3.9.0", "v3.8.2", "v3.8.0", "v3.10.0-rc1", "v2.11.20"}
+	cases := []struct {
+		name, latest, current, pin string
+		major                      bool
+		target, held               string
+		upToDate                   bool
+	}{
+		{"patch in major", "v3.9.1", "v3.8.0", "", false, "v3.9.1", "", false},
+		{"already newest", "v3.9.1", "v3.9.1", "", false, "v3.9.1", "", true},
+		{"new major held", "v4.0.0", "v3.8.0", "", false, "v3.9.1", "v4.0.0", false},
+		{"new major allowed", "v4.0.0", "v3.8.0", "", true, "v4.0.0", "", false},
+		{"pin minor line", "v4.0.0", "v3.8.0", "v3.8", false, "v3.8.2", "", false},
+		{"pin exact older", "v4.0.0", "v3.9.1", "v3.8.0", false, "v3.8.0", "", false},
+		{"pin matches", "v4.0.0", "v3.8.2", "v3.8", false, "v3.8.2", "", true},
+		{"unknown current", "v3.9.1", "", "", false, "v3.9.1", "", false},
+		{"newer than latest", "v3.9.1", "v3.10.0", "", false, "v3.9.1", "", true},
+	}
+	for _, c := range cases {
+		releases(c.latest, tags...)
+		p, err := planTraefik(context.Background(), c.current, c.pin, c.major)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if p.Target != c.target || p.Held != c.held || p.UpToDate != c.upToDate {
+			t.Errorf("%s: got target %s held %q upToDate %v, want %s %q %v", c.name, p.Target, p.Held, p.UpToDate, c.target, c.held, c.upToDate)
+		}
+	}
+}
+
+func pingServer(healthy *atomic.Bool) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if healthy.Load() {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+}
+
+func TestUpdateTraefikBinaryReplacesAtomicallyAndKeepsCaps(t *testing.T) {
+	f := newFakeHost(t)
+	releases("v3.9.1", "v3.9.1", "v3.8.0")
+	var healthy atomic.Bool
+	healthy.Store(true)
+	srv := pingServer(&healthy)
+	defer srv.Close()
+	bin := "/usr/local/bin/traefik"
+	f.existing[bin] = true
+	version := "v3.8.0"
+	f.outputs = func(line string) (string, error) {
+		switch line {
+		case bin + " version":
+			return "Version:      " + strings.TrimPrefix(version, "v") + "\nCodename: x", nil
+		case "getcap " + bin:
+			return bin + " cap_net_bind_service=ep", nil
+		}
+		return "", errors.New("unexpected " + line)
+	}
+	f.onRun = func(line string) error {
+		if line == "mv -f "+bin+".new "+bin {
+			version = "v3.9.1"
+		}
+		return nil
+	}
+	st := agentBinaryState(t)
+	tr := &state.NativeTraefik{Binary: bin, Unit: "traefik", PingURL: srv.URL + "/ping", Adopted: true}
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{})}
+	if err := in.UpdateTraefikBinary(context.Background(), st, tr, false); err != nil {
+		t.Fatal(err)
+	}
+	f.mustRun(
+		"cp -a "+bin+" "+bin+".prev",
+		"write "+bin+".new",
+		"chown --reference="+bin+".prev "+bin+".new",
+		"setcap cap_net_bind_service=ep "+bin+".new",
+		"mv -f "+bin+".new "+bin,
+		"systemctl restart traefik",
+	)
+	if string(f.written[bin+".new"]) != "traefik v3.9.1 amd64" {
+		t.Fatalf("wrong payload %q", f.written[bin+".new"])
+	}
+	if st.TraefikVersion != "v3.9.1" {
+		t.Fatalf("state version %q", st.TraefikVersion)
+	}
+}
+
+func TestUpdateTraefikBinaryRollsBackWhenPingFails(t *testing.T) {
+	f := newFakeHost(t)
+	releases("v3.9.1", "v3.9.1", "v3.8.0")
+	var healthy atomic.Bool
+	srv := pingServer(&healthy)
+	defer srv.Close()
+	bin := "/usr/local/bin/traefik"
+	f.existing[bin] = true
+	version := "v3.8.0"
+	restarts := 0
+	f.outputs = func(line string) (string, error) {
+		if line == bin+" version" {
+			return "Version: " + version, nil
+		}
+		return "", errors.New("no caps")
+	}
+	f.onRun = func(line string) error {
+		switch line {
+		case "mv -f " + bin + ".new " + bin:
+			if restarts == 0 {
+				version = "v3.9.1"
+			} else {
+				version = "v3.8.0"
+			}
+		case "systemctl restart traefik":
+			restarts++
+			healthy.Store(restarts > 1)
+		}
+		return nil
+	}
+	st := agentBinaryState(t)
+	tr := &state.NativeTraefik{Binary: bin, Unit: "traefik", PingURL: srv.URL + "/ping", Adopted: true}
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{})}
+	err := in.UpdateTraefikBinary(context.Background(), st, tr, false)
+	if err == nil || !strings.Contains(err.Error(), "previous binary was restored") {
+		t.Fatalf("expected a rollback error, got %v", err)
+	}
+	f.mustRun(
+		"mv -f "+bin+".new "+bin,
+		"systemctl restart traefik",
+		"cp -a "+bin+".prev "+bin+".new",
+	)
+	if restarts != 2 || version != "v3.8.0" {
+		t.Fatalf("restarts %d, version %s", restarts, version)
+	}
+	if st.TraefikVersion == "v3.9.1" {
+		t.Fatal("state must not record the rolled back version")
+	}
+}
+
+func TestUpdateTraefikBinaryWithoutPingChecksTheUnit(t *testing.T) {
+	f := newFakeHost(t)
+	releases("v3.9.1", "v3.9.1")
+	bin := "/opt/traefik/traefik"
+	f.existing[bin] = true
+	version := "v3.8.0"
+	active := "failed"
+	f.outputs = func(line string) (string, error) {
+		switch line {
+		case bin + " version":
+			return "Version: " + version, nil
+		case "systemctl is-active proxy":
+			return active, nil
+		}
+		return "", errors.New("unexpected")
+	}
+	f.onRun = func(line string) error {
+		if line == "mv -f "+bin+".new "+bin {
+			version = "v3.9.1"
+		}
+		if line == "systemctl restart proxy" {
+			active = "active"
+		}
+		return nil
+	}
+	st := agentBinaryState(t)
+	tr := &state.NativeTraefik{Binary: bin, Unit: "proxy", Adopted: true}
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{})}
+	if err := in.UpdateTraefikBinary(context.Background(), st, tr, false); err != nil {
+		t.Fatal(err)
+	}
+	f.mustRun("systemctl restart proxy")
+	if f.index("setcap") >= 0 {
+		t.Fatal("no caps were read, none should be set")
+	}
+}
+
+func TestUpdateTraefikBinaryUpToDateDoesNothing(t *testing.T) {
+	f := newFakeHost(t)
+	releases("v4.0.0", "v4.0.0", "v3.9.1")
+	bin := "/usr/local/bin/traefik"
+	f.outputs = func(line string) (string, error) { return "Version: 3.9.1", nil }
+	st := agentBinaryState(t)
+	var out bytes.Buffer
+	in := &Installer{UI: ui.NewPlain(&out)}
+	if err := in.UpdateTraefikBinary(context.Background(), st, &state.NativeTraefik{Binary: bin, Unit: "traefik", Adopted: true}, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.ran) != 0 {
+		t.Fatalf("nothing should run, ran %v", f.ran)
+	}
+	if !strings.Contains(out.String(), "--major") {
+		t.Fatalf("the held major should be mentioned: %s", out.String())
+	}
+}
+
+func TestFullNativeTraefikDefaultsToTheAPIPing(t *testing.T) {
+	a := answers.Defaults(answers.ModeFullNative)
+	a.Network.TraefikAPIPort = "8081"
+	st := state.New(a, "test", "")
+	tr := traefikRecord(st)
+	if tr == nil || tr.Binary != answers.TraefikBinaryPath || tr.Unit != traefikUnit {
+		t.Fatalf("full-native must manage its own Traefik: %+v", tr)
+	}
+	if got := traefikPing(st, tr); got != "http://127.0.0.1:8081/ping" {
+		t.Fatalf("ping %s", got)
+	}
+	if traefikRecord(agentBinaryState(t)) != nil {
+		t.Fatal("agent-binary has no Traefik until it is adopted")
+	}
+}
+
+func TestUpdateCrowdSecPackageApt(t *testing.T) {
+	f := newFakeHost(t)
+	version := "v1.6.3"
+	f.outputs = func(line string) (string, error) {
+		switch line {
+		case "cscli version":
+			return "version: " + version + "-debian-pragmatic-amd64-abc\nCodename: alphaga", nil
+		case "cscli lapi status":
+			return "You can successfully interact with Local API (LAPI)", nil
+		}
+		return "", errors.New("unexpected " + line)
+	}
+	f.onRun = func(line string) error {
+		if strings.HasPrefix(line, "apt-get install") {
+			version = "v1.6.4"
+		}
+		return nil
+	}
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{})}
+	if err := in.UpdateCrowdSecPackage(context.Background(), &state.NativeCrowdSec{Unit: "crowdsec", Package: "crowdsec"}, true); err != nil {
+		t.Fatal(err)
+	}
+	f.mustRun(
+		"apt-get update -qq",
+		"apt-get install -y --only-upgrade crowdsec",
+		"systemctl restart crowdsec",
+		"cscli hub update",
+		"cscli hub upgrade",
+	)
+	if f.index("systemctl reload crowdsec") >= 0 {
+		t.Fatal("a restart already loads the hub, no reload needed")
+	}
+}
+
+func TestUpdateCrowdSecPackageFailsWhenLAPIIsDown(t *testing.T) {
+	f := newFakeHost(t)
+	f.outputs = func(line string) (string, error) {
+		if line == "cscli version" {
+			return "version: v1.6.4", nil
+		}
+		return "", errors.New("lapi down")
+	}
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{})}
+	err := in.UpdateCrowdSecPackage(context.Background(), &state.NativeCrowdSec{Unit: "crowdsec", Package: "crowdsec"}, false)
+	if err == nil || !strings.Contains(err.Error(), "lapi status") {
+		t.Fatalf("expected the LAPI check to fail, got %v", err)
+	}
+	if f.index("systemctl restart crowdsec") >= 0 {
+		t.Fatal("an unchanged version needs no restart")
+	}
+}
+
+func TestUpdateCrowdSecPackagePacmanRefusesAPartialUpgrade(t *testing.T) {
+	f := newFakeHost(t)
+	packageManager = func() (string, error) { return "pacman", nil }
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{})}
+	err := in.UpdateCrowdSecPackage(context.Background(), &state.NativeCrowdSec{Unit: "crowdsec", Package: "crowdsec"}, false)
+	if !errors.Is(err, host.ErrPartialUpgrade) || !strings.Contains(err.Error(), "pacman -Syu") {
+		t.Fatalf("expected the partial upgrade error, got %v", err)
+	}
+	if len(f.ran) != 0 {
+		t.Fatalf("nothing should run, ran %v", f.ran)
+	}
+}
+
+func TestAdoptNativeRecordsTraefikAndCrowdSec(t *testing.T) {
+	newFakeHost(t)
+	detectTraefik = func(string) (*state.NativeTraefik, error) {
+		return &state.NativeTraefik{Binary: "/usr/local/bin/traefik", Unit: "traefik", PingURL: "http://127.0.0.1:8080/ping", Adopted: true}, nil
+	}
+	detectCrowdSec = func() (*state.NativeCrowdSec, error) {
+		return &state.NativeCrowdSec{Unit: "crowdsec", Package: "crowdsec", Adopted: true}, nil
+	}
+	st := agentBinaryState(t)
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{})}
+	if err := in.adoptNative(st, UpdateOptions{Component: ComponentAll}); err != nil {
+		t.Fatal(err)
+	}
+	if st.Traefik == nil || st.Traefik.Binary != "/usr/local/bin/traefik" || !st.Traefik.Adopted {
+		t.Fatalf("traefik not adopted: %+v", st.Traefik)
+	}
+	if st.CrowdSec == nil || st.CrowdSec.Package != "crowdsec" {
+		t.Fatalf("crowdsec not adopted: %+v", st.CrowdSec)
+	}
+}
+
+func TestAdoptRefusesDocker(t *testing.T) {
+	newFakeHost(t)
+	a := answers.Defaults(answers.ModeFull)
+	st := state.New(a, "test", "docker compose")
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{})}
+	if err := in.adoptNative(st, UpdateOptions{Component: ComponentTraefik}); err == nil {
+		t.Fatal("docker installs cannot adopt")
+	}
+}
+
+func TestUnmanagedTraefikPointsAtAdopt(t *testing.T) {
+	newFakeHost(t)
+	detectTraefik = func(string) (*state.NativeTraefik, error) {
+		return &state.NativeTraefik{Binary: "/usr/local/bin/traefik", Unit: "traefik"}, nil
+	}
+	st := agentBinaryState(t)
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{})}
+	err := in.UpdateComponents(context.Background(), st, UpdateOptions{Component: ComponentTraefik})
+	if err == nil || !strings.Contains(err.Error(), "--adopt") {
+		t.Fatalf("expected a hint to adopt, got %v", err)
+	}
+}
+
+func TestApplyPin(t *testing.T) {
+	newFakeHost(t)
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{})}
+	a := answers.Defaults(answers.ModeFullNative)
+	st := state.New(a, "test", "")
+	if err := in.applyPin(st, UpdateOptions{Component: ComponentAll, Pin: "v3.8"}); err == nil {
+		t.Fatal("a pin needs the traefik component")
+	}
+	if err := in.applyPin(st, UpdateOptions{Component: ComponentTraefik, Pin: "latest"}); err == nil {
+		t.Fatal("latest is not a pin")
+	}
+	if err := in.applyPin(st, UpdateOptions{Component: ComponentTraefik, Pin: "3.8"}); err != nil {
+		t.Fatal(err)
+	}
+	if st.Traefik == nil || st.Traefik.Pin != "v3.8" {
+		t.Fatalf("pin not stored: %+v", st.Traefik)
+	}
+	if err := in.applyPin(st, UpdateOptions{Component: ComponentTraefik, Unpin: true}); err != nil || st.Traefik.Pin != "" {
+		t.Fatalf("unpin failed: %v %+v", err, st.Traefik)
+	}
+	if err := in.applyPin(agentBinaryState(t), UpdateOptions{Component: ComponentTraefik, Pin: "v3"}); err == nil {
+		t.Fatal("an unmanaged Traefik cannot be pinned")
+	}
+}
+
+func TestDockerImagePins(t *testing.T) {
+	images := map[string]string{
+		"proxy":           "traefik:v3.1",
+		"traefik-manager": "ghcr.io/chr0nzz/traefik-manager:latest",
+		"cs":              "docker.io/crowdsecurity/crowdsec:latest",
+	}
+	if svc, img := composeService(images, "traefik"); svc != "proxy" || pinnedTag(img) != "v3.1" {
+		t.Fatalf("traefik service %s %s", svc, img)
+	}
+	if svc, img := composeService(images, "crowdsec"); svc != "cs" || pinnedTag(img) != "" {
+		t.Fatalf("crowdsec service %s %s", svc, img)
+	}
+	for img, want := range map[string]string{
+		"traefik":                 "",
+		"traefik:${TRAEFIK_TAG}":  "",
+		"traefik@sha256:abc":      "sha256:abc",
+		"registry:5000/traefik":   "",
+		"registry:5000/traefik:3": "3",
+	} {
+		if got := pinnedTag(img); got != want {
+			t.Errorf("pinnedTag(%q) = %q, want %q", img, got, want)
+		}
+	}
+}
+
+func TestCrowdSecReportFromAptPolicy(t *testing.T) {
+	f := newFakeHost(t)
+	f.outputs = func(line string) (string, error) {
+		switch line {
+		case "cscli version":
+			return "version: v1.6.3-debian", nil
+		case "apt-cache policy crowdsec":
+			return "crowdsec:\n  Installed: 1.6.3\n  Candidate: 1.6.4\n  Version table:", nil
+		}
+		return "", errors.New("unexpected")
+	}
+	r := crowdsecReport(context.Background(), &state.NativeCrowdSec{Unit: "crowdsec", Package: "crowdsec"}, "")
+	if r.Installed != "v1.6.3" || r.Latest != "1.6.4" || !r.Available {
+		t.Fatalf("report %+v", r)
+	}
+}

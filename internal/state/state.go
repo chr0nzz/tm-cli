@@ -50,6 +50,8 @@ type State struct {
 	ComposeCmd     string            `yaml:"compose_cmd"`
 	Dir            string            `yaml:"dir"`
 	OwnedFiles     map[string]string `yaml:"owned_files"`
+	Traefik        *NativeTraefik    `yaml:"native_traefik,omitempty"`
+	CrowdSec       *NativeCrowdSec   `yaml:"native_crowdsec,omitempty"`
 	Answers        answers.Answers   `yaml:"answers"`
 	Path           string            `yaml:"-"`
 }

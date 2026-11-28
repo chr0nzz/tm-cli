@@ -59,10 +59,6 @@ func (in *Installer) Status(ctx context.Context, st *state.State) error {
 	} else {
 		u.KV("Binary", answers.AgentBinaryPath)
 	}
-	in.ensureTraefikVersion(ctx, st)
-	if st.TraefikVersion != "" {
-		u.KV("Traefik", st.TraefikVersion)
-	}
 	if st.Adopted {
 		u.KV("Installed by", "adopted from an existing install")
 	} else {
@@ -73,6 +69,7 @@ func (in *Installer) Status(ctx context.Context, st *state.State) error {
 	}
 	u.KV("Channel", channelLabel(&st.Answers))
 	u.KV("State file", ui.MutedStyle.Render(st.Path))
+	in.PrintComponents(ctx, st, false)
 	u.Heading("Services")
 	running := true
 	for _, s := range in.Services(ctx, st) {
@@ -309,35 +306,7 @@ func (in *Installer) SwitchChannel(ctx context.Context, st *state.State, channel
 }
 
 func (in *Installer) Update(ctx context.Context, st *state.State) error {
-	if err := in.prepare(st); err != nil {
-		return err
-	}
-	switch st.Mode {
-	case answers.ModeFullNative:
-		if err := in.updateFullNative(ctx, st); err != nil {
-			return err
-		}
-	case answers.ModeTMNative:
-		if err := in.updateNative(ctx, &st.Answers); err != nil {
-			return err
-		}
-	case answers.ModeAgentBinary:
-		if err := in.updateAgentBinary(ctx); err != nil {
-			return err
-		}
-	default:
-		in.UI.Step("Pulling images")
-		if err := in.compose(ctx, st.Dir, "pull"); err != nil {
-			return err
-		}
-		in.UI.Step("Recreating services")
-		if err := in.compose(ctx, st.Dir, "up", "-d"); err != nil {
-			return err
-		}
-		in.UI.OK("Services updated")
-	}
-	in.waitHealthy(ctx, st, 30*time.Second)
-	return nil
+	return in.UpdateComponents(ctx, st, UpdateOptions{Component: ComponentAll})
 }
 
 func (in *Installer) Logs(ctx context.Context, st *state.State, service string, follow bool, lines int) error {

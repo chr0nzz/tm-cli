@@ -32,11 +32,11 @@ The bootstrap is a 120-line POSIX sh script that:
 
 | Variable | Effect |
 |---|---|
-| `TM_VERSION=1.15.1` | Install that release instead of the latest |
+| `TM_VERSION=1.16.0` | Install that release instead of the latest |
 | `TM_INSTALL_ONLY=1` | Install `tm` and stop, without running `tm install` |
 
 ```bash
-curl -fsSL https://get-traefik.xyzlab.dev | TM_VERSION=1.15.1 bash
+curl -fsSL https://get-traefik.xyzlab.dev | TM_VERSION=1.16.0 bash
 curl -fsSL https://get-traefik.xyzlab.dev | bash -s -- --mode agent
 ```
 
@@ -47,8 +47,8 @@ curl -fsSL https://get-traefik.xyzlab.dev | bash -s -- --mode agent
 | Command | What it does |
 |---|---|
 | `tm install` | Runs the wizard and installs. On an existing install, offers update or reconfigure |
-| `tm status` | Mode, directory, services, URLs, health |
-| `tm update` | Pulls images, `git pull`, or downloads the agent binary, then restarts. Skips the rebuild when nothing changed, `--force` does it anyway |
+| `tm status` | Mode, directory, Traefik and CrowdSec versions, services, URLs, health |
+| `tm update [app\|traefik\|crowdsec]` | Updates the install and the Traefik and CrowdSec tm manages, then restarts. Skips the rebuild when nothing changed, `--force` does it anyway. See [Updating](#updating) |
 | `tm logs [service]` | Follows the logs (`--no-follow`, `-n <lines>`) |
 | `tm restart`, `tm start`, `tm stop` | Whole install, or one service |
 | `tm password` | Prints the temporary password from the logs |
@@ -140,6 +140,37 @@ tm install --mode agent-docker --api-key <key> --traefik-url http://traefik:8080
 ```bash
 tm install --dry-run --answers answers.yml --output ./out
 ```
+
+---
+
+## Updating
+
+`tm update` updates everything tm manages. Name a component to update only that one.
+
+| Command | What it does |
+|---|---|
+| `tm update` | App, Traefik and CrowdSec |
+| `tm update app` | Traefik Manager or the agent only |
+| `tm update traefik` | Traefik only |
+| `tm update crowdsec` | CrowdSec only |
+| `tm update --check` | Shows installed and latest versions, changes nothing |
+
+| Install | Traefik | CrowdSec |
+|---|---|---|
+| Docker modes | Pulls and recreates the `traefik` service | Pulls and recreates the `crowdsec` service |
+| `full-native` | Replaces `/usr/local/bin/traefik` | Upgrades the `crowdsec` package |
+| `tm-native`, `agent-binary` | After `--adopt` | When tm installed it, or after `--adopt` |
+
+| Flag | What it does |
+|---|---|
+| `--adopt` | Records a native Traefik (systemd unit and binary) or CrowdSec that tm did not install, so tm updates it |
+| `--major` | Lets Traefik move to a new major version. Without it tm stays on the newest release of the installed major |
+| `--pin v3.8` | Keeps Traefik on a line (`v3`, `v3.8`) or an exact version (`v3.8.1`). `--unpin` removes it |
+| `--hub` | Also runs `cscli hub update` and `cscli hub upgrade` |
+
+A Traefik binary update verifies the release checksum, keeps the old binary as `traefik.prev` with its owner and file capabilities, swaps the binary atomically and restarts the unit. If `/ping` does not answer within 30 seconds (or the unit is not active, when Traefik has no ping endpoint), the previous binary is restored.
+
+A CrowdSec update upgrades only the `crowdsec` package (apt, dnf, yum, zypper), restarts it when the version changed and waits for `cscli lapi status`. On Arch, run `pacman -Syu` instead. A Docker image pinned to a tag in `docker-compose.yml` is pulled at that tag, and `tm update` says so.
 
 ---
 
