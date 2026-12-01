@@ -24,6 +24,9 @@ func (in *Installer) cloneOrPullNative(ctx context.Context, a *answers.Answers, 
 	if err := host.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	if err := checkInstallDir(dir); err != nil {
+		return err
+	}
 	if err := in.ownTree(dir, builder); err != nil {
 		return err
 	}

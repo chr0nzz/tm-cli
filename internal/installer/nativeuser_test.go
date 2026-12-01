@@ -190,3 +190,34 @@ func TestInstallBuilderForAFreshInstall(t *testing.T) {
 		t.Fatalf("got %q %v", got, err)
 	}
 }
+
+func TestInstallLeavesOtherDirectoriesAlone(t *testing.T) {
+	n, a := newNativeHost(t, "alice", "")
+	if err := os.WriteFile(filepath.Join(a.Native.InstallDir, "other"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := (&Installer{UI: ui.NewPlain(&bytes.Buffer{})}).cloneOrPullNative(context.Background(), a, "alice")
+	if err == nil || !strings.Contains(err.Error(), "not a Traefik Manager checkout") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(n.ran) != 0 || len(n.chowns) != 0 {
+		t.Fatalf("nothing may run: %v %v", n.ran, n.chowns)
+	}
+}
+
+func TestInstallUsesAnEmptyDirectoryOrACheckout(t *testing.T) {
+	for _, checkout := range []bool{false, true} {
+		n, a := newNativeHost(t, "alice", "")
+		if checkout {
+			if err := os.MkdirAll(filepath.Join(a.Native.InstallDir, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := (&Installer{UI: ui.NewPlain(&bytes.Buffer{})}).cloneOrPullNative(context.Background(), a, "alice"); err != nil {
+			t.Fatal(err)
+		}
+		if len(n.chowns) != 1 || len(n.cmds) != 1 {
+			t.Fatalf("checkout %v: %v %v", checkout, n.chowns, n.ran)
+		}
+	}
+}

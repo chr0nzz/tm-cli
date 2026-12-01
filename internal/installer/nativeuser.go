@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 
@@ -124,6 +125,20 @@ func (in *Installer) runUser(a, prev *answers.Answers) string {
 func isRootUser(name string) bool {
 	acct, err := host.LookupAccount(name)
 	return err == nil && acct.IsRoot()
+}
+
+func checkInstallDir(dir string) error {
+	if host.Exists(filepath.Join(dir, ".git")) {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	if len(entries) > 0 {
+		return fmt.Errorf("%s is not empty and is not a Traefik Manager checkout: choose another install directory", dir)
+	}
+	return nil
 }
 
 func (in *Installer) ownTree(dir, user string) error {
