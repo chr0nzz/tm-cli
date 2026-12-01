@@ -110,15 +110,16 @@ func TestEnsureProxySupport(t *testing.T) {
 		name, channel, before, after string
 		pullErr                      error
 		pulls, ok                    bool
+		reason                       string
 	}{
-		{"image is new enough", answers.ChannelStable, "new", "new", nil, false, true},
-		{"pull brings a newer one", answers.ChannelStable, "old", "new", nil, true, true},
-		{"no image yet", answers.ChannelStable, "", "new", nil, true, true},
-		{"still older after the pull", answers.ChannelStable, "old", "old", nil, true, false},
-		{"version cannot be read", answers.ChannelStable, "", "", nil, true, false},
-		{"pull fails", answers.ChannelStable, "old", "", errors.New("offline"), true, false},
-		{"an image without the change", answers.ChannelBeta, "other", "other", nil, true, false},
-		{"beta is always pulled", answers.ChannelBeta, "new", "new", nil, true, true},
+		{"image is new enough", answers.ChannelStable, "new", "new", nil, false, true, ""},
+		{"pull brings a newer one", answers.ChannelStable, "old", "new", nil, true, true, ""},
+		{"no image yet", answers.ChannelStable, "", "new", nil, true, true, ""},
+		{"still older after the pull", answers.ChannelStable, "old", "old", nil, true, false, "is older"},
+		{"version cannot be read", answers.ChannelStable, "", "", nil, true, false, "could not be checked"},
+		{"pull fails", answers.ChannelStable, "old", "", errors.New("offline"), true, false, "offline"},
+		{"an image without the change", answers.ChannelBeta, "other", "other", nil, true, false, "is older"},
+		{"beta is always pulled", answers.ChannelBeta, "new", "new", nil, true, true, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -151,6 +152,9 @@ func TestEnsureProxySupport(t *testing.T) {
 			err = (&Installer{UI: ui.NewPlain(&bytes.Buffer{})}).ensureProxySupport(context.Background(), a, out)
 			if (err == nil) != c.ok {
 				t.Fatalf("err = %v", err)
+			}
+			if err != nil && (!strings.Contains(err.Error(), c.reason) || c.reason != "is older" && strings.Contains(err.Error(), "older")) {
+				t.Fatalf("err = %v, want %q", err, c.reason)
 			}
 			if (f.index("docker pull ghcr.io/chr0nzz/traefik-manager:"+a.ImageTag()) >= 0) != c.pulls {
 				t.Fatalf("ran: %v", f.ran)

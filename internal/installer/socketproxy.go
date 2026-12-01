@@ -24,18 +24,21 @@ type proxyNotice struct {
 	Advice string
 }
 
-func managerSupports(ctx context.Context) (supported, known bool) {
-	out, err := outputCmd(host.DockerCommand(ctx, "exec", tmContainer, "cat", markerFile))
+func restartSupport(ctx context.Context, cat ...string) (bool, error) {
+	out, err := outputCmd(host.DockerCommand(ctx, append(cat, markerFile)...))
 	if err == nil {
-		return restartMarker.MatchString(out), true
+		return restartMarker.MatchString(out), nil
 	}
-	_, err = outputCmd(host.DockerCommand(ctx, "exec", tmContainer, "cat", "/app/app.py"))
-	return false, err == nil
+	_, err = outputCmd(host.DockerCommand(ctx, append(cat, "/app/app.py")...))
+	return false, err
 }
 
-func imageSupports(ctx context.Context, image string) bool {
-	out, err := outputCmd(host.DockerCommand(ctx, "run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--entrypoint", "cat", image, markerFile))
-	return err == nil && restartMarker.MatchString(out)
+func managerSupports(ctx context.Context) (bool, error) {
+	return restartSupport(ctx, "exec", tmContainer, "cat")
+}
+
+func imageSupports(ctx context.Context, image string) (bool, error) {
+	return restartSupport(ctx, "run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--entrypoint", "cat", image)
 }
 
 func (in *Installer) proxyNotice(ctx context.Context, st *state.State) *proxyNotice {
@@ -60,7 +63,7 @@ func (in *Installer) proxyNotice(ctx context.Context, st *state.State) *proxyNot
 	if !proxy.Containers && !proxy.AllowRestarts {
 		return nil
 	}
-	supported, known := managerSupports(ctx)
+	supported, err := managerSupports(ctx)
 	if proxy.Containers {
 		n := &proxyNotice{Detail: "the " + proxy.Service + " service allows more than restarts need"}
 		if supported {
@@ -71,7 +74,7 @@ func (in *Installer) proxyNotice(ctx context.Context, st *state.State) *proxyNot
 		n.Advice = "tm update app"
 		return n
 	}
-	if known && !supported {
+	if err == nil && !supported {
 		return &proxyNotice{Detail: "the " + proxy.Service + " settings need Traefik Manager " + proxyMinVersion + " or newer, so the running one cannot restart Traefik", Advice: "tm update app"}
 	}
 	return nil
@@ -111,15 +114,21 @@ func (in *Installer) ensureProxySupport(ctx context.Context, a *answers.Answers,
 	if image == "" {
 		return nil
 	}
-	if a.Channel != answers.ChannelBeta && imageSupports(ctx, image) {
-		return nil
+	if a.Channel != answers.ChannelBeta {
+		if ok, _ := imageSupports(ctx, image); ok {
+			return nil
+		}
 	}
 	in.UI.Step("Pulling " + image)
 	in.UI.Info("the socket proxy settings need Traefik Manager " + proxyMinVersion + " or newer")
 	if err := runCmd(host.DockerCommand(ctx, "pull", image)); err != nil {
 		return fmt.Errorf("pull %s: %w", image, err)
 	}
-	if !imageSupports(ctx, image) {
+	ok, err := imageSupports(ctx, image)
+	if err != nil {
+		return fmt.Errorf("the socket proxy settings need Traefik Manager %s or newer and %s could not be checked: nothing was changed, check that Docker can run it and try again: %w", proxyMinVersion, image, err)
+	}
+	if !ok {
 		return fmt.Errorf("the socket proxy settings need Traefik Manager %s or newer and %s is older: nothing was changed, update Traefik Manager first or choose another restart method", proxyMinVersion, image)
 	}
 	return nil
