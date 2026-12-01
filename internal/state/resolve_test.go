@@ -219,6 +219,82 @@ func savedNativeInDir(t *testing.T, dir string) *State {
 	return st
 }
 
+func TestResolveNeverAdoptsComposeOverASystemInstall(t *testing.T) {
+	for _, agent := range []bool{false, true} {
+		unitSandbox(t)
+		dir := copyFixture(t, "tm-docker")
+		chmodPath(t, dir, 0o755)
+		mode, p := answers.ModeTMNative, nativeStatePath
+		if agent {
+			mode, p = answers.ModeAgentBinary, agentBinaryStatePath
+		}
+		savedSystem(t, mode, nil)
+		for _, resolve := range []string{dir, ""} {
+			t.Run(string(mode)+resolve, func(t *testing.T) {
+				t.Chdir(dir)
+				if st, err := Resolve(resolve); err != nil || st.Mode != answers.ModeTMDocker {
+					t.Fatalf("another directory must stay adoptable: %v", err)
+				}
+				chmodPath(t, p, 0o666)
+				defer chmodPath(t, p, 0o644)
+				if st, err := Resolve(resolve); err == nil || !strings.Contains(err.Error(), p) {
+					t.Errorf("must be refused, got state=%v err=%v", st != nil, err)
+				}
+			})
+		}
+	}
+}
+
+func TestResolveUsesTheUnitOfAnInstallDirWithoutState(t *testing.T) {
+	unitSandbox(t)
+	dir := copyFixture(t, "tm-docker")
+	chmodPath(t, dir, 0o755)
+	other := copyFixture(t, "tm-docker")
+	installUnit(t, "traefik-manager.service", nativeUnitPath)
+	unit, err := os.ReadFile(nativeUnitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nativeUnitPath, []byte(strings.ReplaceAll(string(unit), "/opt/traefik-manager", dir)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	for _, resolve := range []string{dir, ""} {
+		if st, err := Resolve(resolve); err != nil || st.Mode != answers.ModeTMNative || st.Dir != dir {
+			t.Errorf("Resolve(%q): %+v %v", resolve, st, err)
+		}
+	}
+	if st, err := Resolve(other); err != nil || st.Mode != answers.ModeTMDocker {
+		t.Errorf("another directory: %v", err)
+	}
+}
+
+func TestResolveKeepsTheCheckedCurrentDirectory(t *testing.T) {
+	isolate(t)
+	dir := copyFixture(t, "tm-docker")
+	chmodPath(t, dir, 0o755)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(link)
+	if st, err := Resolve(""); err != nil || st.Dir != dir {
+		t.Fatalf("the install must not keep the link: %+v %v", st, err)
+	}
+}
+
+func TestLoadChecksTheAgentState(t *testing.T) {
+	unitSandbox(t)
+	st := savedSystem(t, answers.ModeAgentBinary, nil)
+	if _, err := Load(st.Path); err != nil {
+		t.Fatal(err)
+	}
+	chmodPath(t, st.Path, 0o666)
+	if _, err := Load(st.Path); err == nil {
+		t.Fatal("a state others can write must be refused")
+	}
+}
+
 func TestResolveNativeInstallDirIsNotAdopted(t *testing.T) {
 	isolate(t)
 	dir := copyFixture(t, "tm-docker")

@@ -62,7 +62,11 @@ func Resolve(dirFlag string) (*State, error) {
 		}
 		return st, err
 	}
-	if cwd, err := os.Getwd(); err == nil {
+	cwd, err := os.Getwd()
+	if err == nil {
+		cwd, err = filepath.EvalSymlinks(cwd)
+	}
+	if err == nil {
 		st, err := resolveDir(cwd, true)
 		if err == nil {
 			return st, nil
@@ -119,15 +123,11 @@ func usable(dir, name string, current bool) (bool, error) {
 	if !current {
 		return exists(filepath.Join(dir, name)), nil
 	}
-	real, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return false, nil
-	}
-	file := filepath.Join(real, name)
+	file := filepath.Join(dir, name)
 	if _, err := os.Lstat(file); err != nil {
 		return false, nil
 	}
-	if err := checkTrusted(file, dedup([]string{real, filepath.Dir(file)})...); err != nil {
+	if err := checkTrusted(file, dedup([]string{dir, filepath.Dir(file)})...); err != nil {
 		return false, fmt.Errorf("%w, so tm does not use the install in the current directory: check it and pass --dir %s, or run tm in another directory", err, dir)
 	}
 	return true, nil
@@ -157,13 +157,29 @@ func resolveDir(dir string, current bool) (*State, error) {
 	} else if found {
 		st, _, err := Adopt(dir)
 		if err == nil {
-			return st, nil
+			return notSystem(dir, st)
 		}
 		if !errors.Is(err, ErrNotAdoptable) {
 			return nil, err
 		}
 	}
 	return nil, errNothingHere
+}
+
+func notSystem(dir string, st *State) (*State, error) {
+	for _, p := range []string{nativeStatePath, agentBinaryStatePath} {
+		if !present(p) {
+			continue
+		}
+		if _, err := Load(p); err != nil {
+			return nil, fmt.Errorf("%w, so tm does not adopt the compose file in %s: fix or move that state file first", err, dir)
+		}
+	}
+	unit, _, err := AdoptSystemd()
+	if errors.Is(err, ErrNotFound) || err == nil && (unit.Dir == "" || !sameDir(unit.Dir, dir)) {
+		return st, nil
+	}
+	return unit, err
 }
 
 func installForDir(dir, skip string) *State {
