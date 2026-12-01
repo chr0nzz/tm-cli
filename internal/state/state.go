@@ -122,6 +122,13 @@ func Load(path string) (*State, error) {
 	if s.Mode.IsSystemd() && path != PathFor(&s.Answers) {
 		return nil, fmt.Errorf("%s records a %s install, which tm only reads from %s", path, s.Mode, PathFor(&s.Answers))
 	}
+	if s.Mode.IsDocker() {
+		in := filepath.Dir(filepath.Dir(path))
+		if !sameDir(s.Dir, in) {
+			return nil, fmt.Errorf("%s records an install in %s, but it is in %s: if you moved the install, change dir in that file", path, s.Dir, in)
+		}
+		s.Answers.Dir = s.Dir
+	}
 	if s.OwnedFiles == nil {
 		s.OwnedFiles = map[string]string{}
 	}

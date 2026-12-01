@@ -56,14 +56,14 @@ func Resolve(dirFlag string) (*State, error) {
 		if !exists(abs) {
 			return nil, fmt.Errorf("%w: %s does not exist", ErrNotFound, abs)
 		}
-		st, err := resolveDir(abs)
+		st, err := resolveDir(abs, false)
 		if errors.Is(err, errNothingHere) {
 			return nil, fmt.Errorf("%w in %s: expected .tm/state.yml or a docker-compose.yml with traefik-manager or traefik-manager-agent", ErrNotFound, abs)
 		}
 		return st, err
 	}
 	if cwd, err := os.Getwd(); err == nil {
-		st, err := resolveDir(cwd)
+		st, err := resolveDir(cwd, true)
 		if err == nil {
 			return st, nil
 		}
@@ -115,10 +115,31 @@ func systemStates() []string {
 	return paths
 }
 
-func resolveDir(dir string) (*State, error) {
-	p := filepath.Join(dir, ".tm", "state.yml")
+func usable(dir, name string, current bool) (bool, error) {
+	if !current {
+		return exists(filepath.Join(dir, name)), nil
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false, nil
+	}
+	file := filepath.Join(real, name)
+	if _, err := os.Lstat(file); err != nil {
+		return false, nil
+	}
+	if err := checkTrusted(file, dedup([]string{real, filepath.Dir(file)})...); err != nil {
+		return false, fmt.Errorf("%w, so tm does not use the install in the current directory: check it and pass --dir %s, or run tm in another directory", err, dir)
+	}
+	return true, nil
+}
+
+func resolveDir(dir string, current bool) (*State, error) {
+	name := filepath.Join(".tm", "state.yml")
+	p := filepath.Join(dir, name)
 	var local *State
-	if exists(p) {
+	if found, err := usable(dir, name, current); err != nil {
+		return nil, err
+	} else if found {
 		st, err := Load(p)
 		if err != nil || !st.Adopted {
 			return st, err
@@ -131,7 +152,9 @@ func resolveDir(dir string) (*State, error) {
 	if local != nil {
 		return local, nil
 	}
-	if exists(filepath.Join(dir, composeFileName)) {
+	if found, err := usable(dir, composeFileName, current); err != nil {
+		return nil, err
+	} else if found {
 		st, _, err := Adopt(dir)
 		if err == nil {
 			return st, nil
@@ -168,5 +191,10 @@ func sameDir(a, b string) bool {
 	}
 	ra, errA := filepath.EvalSymlinks(a)
 	rb, errB := filepath.EvalSymlinks(b)
-	return errA == nil && errB == nil && ra == rb
+	if errA == nil && errB == nil && ra == rb {
+		return true
+	}
+	fa, errA := os.Stat(a)
+	fb, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(fa, fb)
 }

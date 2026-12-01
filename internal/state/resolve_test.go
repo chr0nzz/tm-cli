@@ -415,3 +415,123 @@ func TestResolveSystemStatesOfBothKinds(t *testing.T) {
 		t.Fatalf("both states must be listed, got %v", err)
 	}
 }
+
+func chmodPath(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func linkTo(t *testing.T, path string) {
+	t.Helper()
+	moved := filepath.Join(t.TempDir(), "moved")
+	if err := errors.Join(os.Rename(path, moved), os.Symlink(moved, path)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResolveOnlyUsesATrustedCurrentDirectory(t *testing.T) {
+	compose := func(t *testing.T) string { return copyFixture(t, "tm-docker") }
+	foreign := func(t *testing.T) string { return copyFixture(t, "not-adoptable") }
+	recorded := func(t *testing.T) string {
+		dir := t.TempDir()
+		savedInstall(t, answers.ModeFull, dir)
+		return dir
+	}
+	cases := []struct {
+		name  string
+		setup func(*testing.T) string
+		path  string
+		link  bool
+		mode  os.FileMode
+	}{
+		{"directory with a state", recorded, "", false, 0o757},
+		{"tm directory", recorded, ".tm", false, 0o757},
+		{"tm directory link", recorded, ".tm", true, 0},
+		{"state file", recorded, ".tm/state.yml", false, 0o646},
+		{"state link", recorded, ".tm/state.yml", true, 0},
+		{"directory with a compose file", compose, "", false, 0o757},
+		{"compose file", compose, composeFileName, false, 0o646},
+		{"compose link", compose, composeFileName, true, 0},
+		{"compose file of something else", foreign, composeFileName, false, 0o646},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			isolate(t)
+			savedInstall(t, answers.ModeTMDocker, t.TempDir())
+			dir := c.setup(t)
+			chmodPath(t, dir, 0o755)
+			if c.name != "compose file of something else" {
+				t.Chdir(dir)
+				if st, err := Resolve(""); err != nil || st.Dir != dir {
+					t.Fatalf("the directory must be usable first: %v", err)
+				}
+				t.Chdir("/")
+			}
+			p := filepath.Join(dir, c.path)
+			if c.link {
+				linkTo(t, p)
+			} else {
+				chmodPath(t, p, c.mode)
+			}
+			t.Chdir(dir)
+			st, err := Resolve("")
+			if err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrAmbiguous) {
+				t.Fatalf("must be refused, got state=%v err=%v", st != nil, err)
+			}
+			if !strings.Contains(err.Error(), p) || !strings.Contains(err.Error(), "--dir "+dir) {
+				t.Errorf("error = %v", err)
+			}
+			if c.name == "compose file of something else" {
+				return
+			}
+			if st, err := Resolve(dir); err != nil || st.Dir != dir {
+				t.Errorf("--dir must keep working: %v", err)
+			}
+			t.Setenv("TM_DIR", dir)
+			if st, err := Resolve(""); err != nil || st.Dir != dir {
+				t.Errorf("TM_DIR must keep working: %v", err)
+			}
+		})
+	}
+}
+
+func TestResolveNativeInstallDirNeedsNoTrustedCompose(t *testing.T) {
+	isolate(t)
+	dir := copyFixture(t, "tm-docker")
+	native := savedNativeInDir(t, dir)
+	chmodPath(t, filepath.Join(dir, composeFileName), 0o646)
+	t.Chdir(dir)
+	if st, err := Resolve(""); err != nil || st.Path != native.Path {
+		t.Fatalf("the native state must be used: %v", err)
+	}
+}
+
+func TestLoadRefusesAnotherInstallDirectory(t *testing.T) {
+	isolate(t)
+	dir, other := t.TempDir(), t.TempDir()
+	st := savedInstall(t, answers.ModeFull, dir)
+	data, err := os.ReadFile(st.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := writeTemp(t, other, ".tm/state.yml", string(data))
+	for _, resolve := range []string{other, ""} {
+		t.Chdir(other)
+		if _, err := Resolve(resolve); err == nil || !strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), moved) {
+			t.Fatalf("Resolve(%q): %v", resolve, err)
+		}
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := Resolve(link); err != nil || st.Dir != dir {
+		t.Fatalf("a link to the install directory must keep working: %v", err)
+	}
+	t.Chdir(link)
+	if st, err := Resolve(""); err != nil || st.Dir != dir {
+		t.Fatalf("a current directory reached through a link must keep working: %v", err)
+	}
+}

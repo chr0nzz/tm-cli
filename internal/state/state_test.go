@@ -180,7 +180,8 @@ func TestNewSaveLoadRoundTrip(t *testing.T) {
 
 func TestLoadKeepsAnswerDefaultsForAbsentFields(t *testing.T) {
 	isolate(t)
-	p := writeTemp(t, t.TempDir(), "state.yml", "version: 1\nmode: tm-docker\ntm_version: 1.12.0\ndir: /srv/tm\nanswers:\n  mode: tm-docker\n  hosts:\n    manager: m.example.com\n")
+	dir := t.TempDir()
+	p := writeTemp(t, dir, ".tm/state.yml", "version: 1\nmode: tm-docker\ntm_version: 1.12.0\ndir: "+dir+"\nanswers:\n  mode: tm-docker\n  hosts:\n    manager: m.example.com\n")
 	st, err := Load(p)
 	if err != nil {
 		t.Fatal(err)
@@ -188,6 +189,9 @@ func TestLoadKeepsAnswerDefaultsForAbsentFields(t *testing.T) {
 	a := st.Answers
 	if !a.Access.ViaTraefik || !a.Network.External || a.Network.Name != answers.DefaultNetwork || a.Mounts.AccessLogPath != answers.DefaultAccessLogPath || a.Hosts.Manager != "m.example.com" {
 		t.Fatalf("defaults not applied: %+v", a)
+	}
+	if a.Dir != dir {
+		t.Fatalf("answers dir = %s, want %s", a.Dir, dir)
 	}
 	if st.OwnedFiles == nil {
 		t.Fatal("owned files must never be nil")

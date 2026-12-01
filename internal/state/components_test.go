@@ -98,7 +98,7 @@ func TestComponentRecordsRoundTrip(t *testing.T) {
 	isolate(t)
 	dir := t.TempDir()
 	st := New(fullAnswers(dir), "test", "docker compose")
-	st.Path = filepath.Join(dir, "state.yml")
+	st.Path = filepath.Join(dir, ".tm", "state.yml")
 	st.Traefik = &NativeTraefik{Binary: "/usr/local/bin/traefik", Unit: "traefik", Pin: "v3.8", Adopted: true}
 	st.CrowdSec = &NativeCrowdSec{Unit: "crowdsec", Package: "crowdsec", Adopted: true}
 	if err := st.Save(); err != nil {
