@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const showStreams = `readlink /proc/$$/fd/0 /proc/$$/fd/1 /proc/$$/fd/2 > "$1"; echo out; echo err >&2`
+const showStreams = `s=$(readlink /proc/$$/fd/0 /proc/$$/fd/1 /proc/$$/fd/2); echo "$s" > "$1"; echo out; echo err >&2`
 
 func captureStreams(t *testing.T) func() string {
 	t.Helper()
