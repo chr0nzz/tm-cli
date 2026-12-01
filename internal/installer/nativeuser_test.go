@@ -100,6 +100,18 @@ func newNativeHost(t *testing.T, dirOwner, unit string) (*nativeHost, *answers.A
 	return n, a
 }
 
+func namedCaller(t *testing.T) {
+	t.Helper()
+	prev := host.LookupAccountID
+	t.Cleanup(func() { host.LookupAccountID = prev })
+	host.LookupAccountID = func(uid string) (host.Account, error) {
+		if uid == strconv.Itoa(os.Geteuid()) {
+			return host.Account{Name: "carol"}, nil
+		}
+		return prev(uid)
+	}
+}
+
 func stepsInOrder(msg string) bool {
 	at := -1
 	for _, step := range []string{"systemctl stop", "User[[:space:]]*=/d", "daemon-reload", "systemctl show -p User", "&& sudo chown -hR", "&& sudo systemctl start", serviceUserDocs} {
@@ -217,6 +229,7 @@ func TestUpdateNativeRefusesWithoutRunningAnything(t *testing.T) {
 
 func TestRunUserKeepsTheUnitUserAndRefusesAChange(t *testing.T) {
 	n, a := newNativeHost(t, "alice", "bob")
+	namedCaller(t)
 	caller := host.CurrentUser()
 	callerAccount := host.Account{Name: caller, UID: 60009, GID: 60009}
 	lookup := host.LookupAccount
@@ -266,6 +279,7 @@ func TestRunUserKeepsTheUnitUserAndRefusesAChange(t *testing.T) {
 
 func TestRunUserForAMissingUnit(t *testing.T) {
 	n, a := newNativeHost(t, "alice", "")
+	namedCaller(t)
 	lookup := host.LookupAccount
 	uid, broken := uint32(60001), false
 	host.LookupAccount = func(name string) (host.Account, error) {
