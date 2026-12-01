@@ -48,6 +48,7 @@ type State struct {
 	InstalledAt    time.Time         `yaml:"installed_at"`
 	UpdatedAt      time.Time         `yaml:"updated_at"`
 	Adopted        bool              `yaml:"adopted"`
+	BuildPending   bool              `yaml:"build_pending,omitempty"`
 	ComposeCmd     string            `yaml:"compose_cmd"`
 	Dir            string            `yaml:"dir"`
 	OwnedFiles     map[string]string `yaml:"owned_files"`

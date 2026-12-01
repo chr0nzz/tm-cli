@@ -128,39 +128,52 @@ func (in *Installer) updateNative(ctx context.Context, st *state.State) (bool, e
 	}
 	branch := a.GitBranch()
 	before := in.gitHead(ctx, builder, dir)
+	pending := st.BuildPending
 	pull := [][]string{
 		{"git", "-C", dir, "fetch", "origin", branch},
 		{"git", "-C", dir, "checkout", branch},
 		{"git", "-C", dir, "pull"},
 	}
 	for i, step := range pull {
+		if i == 1 {
+			in.setBuildPending(st, true)
+		}
 		if err := in.runBuild(ctx, builder, dir, step...); err != nil {
-			return false, err
+			return false, fmt.Errorf("git %s: %w", step[3], err)
 		}
 		if i == 1 && a.Channel != st.Answers.Channel {
 			in.channelSwitched(st, a.Channel)
 		}
 	}
 	after := in.gitHead(ctx, builder, dir)
-	if !in.Force && before != "" && before == after {
+	if !in.Force && !pending && before != "" && before == after {
+		in.setBuildPending(st, false)
 		in.UI.OK("Traefik Manager is already up to date, nothing to rebuild")
 		in.UI.Info("run tm update --force to reinstall the dependencies and rebuild the assets anyway")
 		return false, nil
 	}
-	build := [][]string{
-		{filepath.Join(dir, "venv", "bin", "pip"), "install", "-q", "--no-cache-dir", "-r", filepath.Join(dir, "requirements.txt"), "gunicorn"},
-		{"bash", filepath.Join(dir, "scripts", "setup-assets.sh")},
+	if err := in.runBuild(ctx, builder, dir, filepath.Join(dir, "venv", "bin", "pip"), "install", "-q", "--no-cache-dir", "-r", filepath.Join(dir, "requirements.txt"), "gunicorn"); err != nil {
+		return false, fmt.Errorf("install python dependencies: %w", err)
 	}
-	for _, step := range build {
-		if err := in.runBuild(ctx, builder, dir, step...); err != nil {
-			return false, err
-		}
+	if err := in.runBuild(ctx, builder, dir, "bash", filepath.Join(dir, "scripts", "setup-assets.sh")); err != nil {
+		return false, fmt.Errorf("build assets: %w", err)
 	}
 	if err := systemctl(ctx, "restart", nativeUnit); err != nil {
 		return false, err
 	}
+	in.setBuildPending(st, false)
 	in.UI.OK("Traefik Manager updated and restarted")
 	return true, nil
+}
+
+func (in *Installer) setBuildPending(st *state.State, pending bool) {
+	if st.BuildPending == pending {
+		return
+	}
+	st.BuildPending = pending
+	if err := st.Save(); err != nil {
+		in.UI.Warn("could not save tm state: " + err.Error())
+	}
 }
 
 func (in *Installer) gitHead(ctx context.Context, builder, dir string) string {

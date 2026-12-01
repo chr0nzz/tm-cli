@@ -77,6 +77,59 @@ func TestSwitchChannelRecordsWhatTheComposeFileUses(t *testing.T) {
 	}
 }
 
+func TestSwitchChannelFollowsTheComposeFile(t *testing.T) {
+	a := dockerAnswers(t)
+	st := savedState(t, a)
+	file := filepath.Join(a.Dir, "docker-compose.yml")
+	for image, want := range map[string]string{
+		"ghcr.io/chr0nzz/traefik-manager:beta":    "traefik-manager:latest",
+		"ghcr.io/chr0nzz/traefik-manager:v1.15.9": "traefik-manager:v1.15.9",
+	} {
+		if err := os.WriteFile(file, []byte("services:\n  traefik-manager:\n    image: "+image+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := quiet().SwitchChannel(context.Background(), st, "stable"); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(file)
+		if err != nil || !strings.Contains(string(data), want) {
+			t.Errorf("%s: want %s in:\n%s", image, want, data)
+		}
+	}
+}
+
+func TestNativeUpdateFinishesAFailedBuild(t *testing.T) {
+	for _, fail := range []string{"checkout", "git -C", "pip", "setup-assets", "restart"} {
+		n, a := newNativeHost(t, "alice", "alice")
+		heads := 0
+		outputCmd = func(*exec.Cmd) (string, error) { heads++; return strconv.Itoa(heads), nil }
+		calls := 0
+		n.onRun = func(line string) error {
+			if !strings.Contains(line, fail) {
+				return nil
+			}
+			if calls++; fail == "git -C" && calls < 3 {
+				return nil
+			}
+			return errors.New("stop here")
+		}
+		st := savedState(t, a)
+		if _, err := quiet().updateNative(context.Background(), st); err == nil {
+			t.Fatalf("%s: expected an error", fail)
+		}
+		st = reload(t, st)
+		n.ran, n.onRun = nil, nil
+		outputCmd = func(*exec.Cmd) (string, error) { return "same", nil }
+		if updated, err := quiet().updateNative(context.Background(), st); err != nil || !updated || !strings.Contains(strings.Join(n.ran, "\n"), "pip install") {
+			t.Fatalf("%s: the build must run again: %v %v %v", fail, updated, err, n.ran)
+		}
+		st = reload(t, st)
+		if updated, err := quiet().updateNative(context.Background(), st); err != nil || updated || reload(t, st).BuildPending {
+			t.Fatalf("%s: nothing is left to build: %v %v", fail, updated, err)
+		}
+	}
+}
+
 func TestSwitchChannelRecordsNothingWhenTheComposeFileCannotBeWritten(t *testing.T) {
 	a := dockerAnswers(t)
 	st := savedState(t, a)
@@ -233,12 +286,12 @@ func TestCheckUpdatedStopsOnInterrupt(t *testing.T) {
 func TestUpdateNativeReportsWhetherItRestarted(t *testing.T) {
 	_, a := newNativeHost(t, "alice", "alice")
 	outputCmd = func(*exec.Cmd) (string, error) { return "same", nil }
-	if updated, err := quiet().updateNative(context.Background(), state.New(a, "test", "")); err != nil || updated {
+	if updated, err := quiet().updateNative(context.Background(), savedState(t, a)); err != nil || updated {
 		t.Fatalf("nothing changed: %v %v", updated, err)
 	}
 	in := quiet()
 	in.Force = true
-	if updated, err := in.updateNative(context.Background(), state.New(a, "test", "")); err != nil || !updated {
+	if updated, err := in.updateNative(context.Background(), savedState(t, a)); err != nil || !updated {
 		t.Fatalf("forced: %v %v", updated, err)
 	}
 }
@@ -298,7 +351,7 @@ func TestDockerUpdateFailsOnlyWhenTheNewContainerIsDown(t *testing.T) {
 			in.Compose = []string{"docker", "compose"}
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			err := in.UpdateComponents(ctx, state.New(a, "test", ""), UpdateOptions{Component: c.component})
+			err := in.UpdateComponents(ctx, savedState(t, a), UpdateOptions{Component: c.component})
 			if c.want == "" && err != nil || c.want != "" && (!errors.Is(err, ErrAppDown) || !strings.Contains(err.Error(), c.want)) {
 				t.Fatalf("want %q, got %v", c.want, err)
 			}
@@ -345,7 +398,7 @@ func TestNativeUpdateFailsWhenTheAppStopsAnswering(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		err = quiet().UpdateComponents(ctx, state.New(a, "test", ""), UpdateOptions{Component: ComponentApp})
+		err = quiet().UpdateComponents(ctx, savedState(t, a), UpdateOptions{Component: ComponentApp})
 		if errors.Is(err, ErrAppDown) != changed || !changed && err != nil {
 			t.Fatalf("changed %v: %v", changed, err)
 		}
