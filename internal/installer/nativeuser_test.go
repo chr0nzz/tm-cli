@@ -114,7 +114,7 @@ func namedCaller(t *testing.T) {
 
 func stepsInOrder(msg string) bool {
 	at := -1
-	for _, step := range []string{"systemctl stop", "User[[:space:]]*=/d", "daemon-reload", "systemctl show -p User", "&& sudo chown -hR", "&& sudo systemctl start", serviceUserDocs} {
+	for _, step := range []string{"systemctl stop", "User[[:space:]]*=/d", "daemon-reload", "systemctl show -p User", "&& sudo chown -hR", ":$(id -g ", "&& sudo systemctl start", serviceUserDocs} {
 		next := strings.Index(msg, step)
 		if next <= at {
 			return false
