@@ -93,7 +93,7 @@ package. A Traefik or CrowdSec that tm did not install is brought under tm with 
 					return err
 				}
 			}
-			updateErr := inst.UpdateComponents(ctx, st, opts)
+			updateErr := updateComponents(inst, ctx, st, opts)
 			if err := updateErr; err != nil && !errors.Is(err, installer.ErrAppDown) {
 				if opts.Adopt || opts.Pin != "" || opts.Unpin {
 					if serr := st.Save(); serr != nil {
@@ -125,6 +125,8 @@ package. A Traefik or CrowdSec that tm did not install is brought under tm with 
 	_ = cmd.Flags().MarkHidden("channel")
 	return cmd
 }
+
+var updateComponents = (*installer.Installer).UpdateComponents
 
 func finishUpdate(ctx context.Context, u *ui.UI, inst *installer.Installer, st *state.State, updateErr error) error {
 	if err := st.Save(); err != nil {

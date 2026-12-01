@@ -188,6 +188,33 @@ func TestUpdateRejectsUnknownComponentAndFlagMixes(t *testing.T) {
 	}
 }
 
+func TestUpdateReportsTheAppBeingDown(t *testing.T) {
+	bin, dir := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TM_REGISTRY", filepath.Join(dir, "installs.yml"))
+	a := answers.Defaults(answers.ModeTMDocker)
+	a.Dir = dir
+	a.Access.ViaTraefik = false
+	a.Access.Port = "1"
+	a.Finalize()
+	st := state.New(a, "test", "docker compose")
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	orig := updateComponents
+	defer func() { updateComponents = orig }()
+	for _, want := range []error{nil, installer.ErrAppDown, errors.New("failed")} {
+		updateComponents = func(*installer.Installer, context.Context, *state.State, installer.UpdateOptions) error { return want }
+		_, err := run(t, "update", "--dir", dir)
+		if !errors.Is(err, want) || (err == nil) != (want == nil) {
+			t.Errorf("want %v, got %v", want, err)
+		}
+	}
+}
+
 func TestFinishUpdateSavesPrintsTheStatusAndFails(t *testing.T) {
 	bin, dir := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
