@@ -190,7 +190,7 @@ It can stop, restart or kill any container. It cannot create one. `poison-pill` 
 | Install | What to do |
 |---|---|
 | Created by an earlier tm | Update Traefik Manager to 1.16.0 or newer, then run `tm reconfigure`. `tm doctor` and `tm status` show when this applies |
-| Traefik Manager older than 1.16.0 | Keep the old settings until it is updated. `tm reconfigure` pulls the newer image first and stops if it is still older |
+| Traefik Manager older than 1.16.0 | Keep the old settings until it is updated. `tm install` and `tm reconfigure` pull the newer image first and stop if it is still older |
 | Your own proxy, shared with other services | Check what they need before changing it |
 
 ---

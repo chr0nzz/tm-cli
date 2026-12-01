@@ -34,17 +34,33 @@ func proxyState(t *testing.T, mode answers.Mode, env string) *state.State {
 	return state.New(a, "test", "docker compose")
 }
 
+func marker(version, line, prefix string) (string, error) {
+	if !strings.HasPrefix(line, prefix) {
+		return "", errors.New("unexpected " + line)
+	}
+	if strings.HasSuffix(line, " /app/core/docker_api.py") && version == "new" {
+		return "import os\n\n\ndef restart(container: str):\n    pass\n", nil
+	}
+	if strings.HasSuffix(line, " /app/core/docker_api.py") && version == "other" {
+		return "# def restart(container)\ndef refused(error):\n    pass\n", nil
+	}
+	if strings.HasSuffix(line, " /app/app.py") {
+		return "import os\n", nil
+	}
+	return "", errors.New("no such file")
+}
+
 func TestProxyNotice(t *testing.T) {
 	cases := []struct {
 		name, env, version, advice string
 		mode                       answers.Mode
 	}{
-		{"old settings, new manager", oldProxyEnv, "1.16.0", "tm reconfigure", answers.ModeTMDocker},
-		{"old settings, newer manager", oldProxyEnv, "1.17.2", "tm reconfigure", answers.ModeFull},
-		{"old settings, old manager", oldProxyEnv, "1.15.9", "tm update app", answers.ModeTMDocker},
+		{"old settings, new manager", oldProxyEnv, "new", "tm reconfigure", answers.ModeTMDocker},
+		{"old settings, newer manager", oldProxyEnv, "new", "tm reconfigure", answers.ModeFull},
+		{"old settings, old manager", oldProxyEnv, "old", "tm update app", answers.ModeTMDocker},
 		{"old settings, unknown manager", oldProxyEnv, "", "tm update app", answers.ModeTMDocker},
-		{"new settings, new manager", newProxyEnv, "1.16.0", "", answers.ModeTMDocker},
-		{"new settings, old manager", newProxyEnv, "1.15.9", "tm update app", answers.ModeTMDocker},
+		{"new settings, new manager", newProxyEnv, "new", "", answers.ModeTMDocker},
+		{"new settings, old manager", newProxyEnv, "old", "tm update app", answers.ModeTMDocker},
 		{"new settings, unknown manager", newProxyEnv, "", "", answers.ModeTMDocker},
 		{"old settings, agent", oldProxyEnv, "", "tm reconfigure", answers.ModeAgentDockerTraefik},
 		{"new settings, agent", newProxyEnv, "", "", answers.ModeAgentDockerTraefik},
@@ -53,10 +69,10 @@ func TestProxyNotice(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFakeHost(t)
 			f.outputs = func(line string) (string, error) {
-				if line == "docker exec traefik-manager cat /app/core/env.py" && c.version != "" {
-					return "import os\nAPP_VERSION = \"" + c.version + "\"\n", nil
+				if c.version == "" {
+					return "", errors.New("unavailable")
 				}
-				return "", errors.New("unavailable")
+				return marker(c.version, line, "docker exec traefik-manager cat ")
 			}
 			var out bytes.Buffer
 			in := &Installer{UI: ui.NewPlain(&out)}
@@ -95,13 +111,14 @@ func TestEnsureProxySupport(t *testing.T) {
 		pullErr                      error
 		pulls, ok                    bool
 	}{
-		{"image is new enough", answers.ChannelStable, "1.16.0", "1.16.0", nil, false, true},
-		{"pull brings a newer one", answers.ChannelStable, "1.15.9", "1.16.0", nil, true, true},
-		{"no image yet", answers.ChannelStable, "", "1.16.1", nil, true, true},
-		{"still older after the pull", answers.ChannelStable, "1.15.9", "1.15.9", nil, true, false},
+		{"image is new enough", answers.ChannelStable, "new", "new", nil, false, true},
+		{"pull brings a newer one", answers.ChannelStable, "old", "new", nil, true, true},
+		{"no image yet", answers.ChannelStable, "", "new", nil, true, true},
+		{"still older after the pull", answers.ChannelStable, "old", "old", nil, true, false},
 		{"version cannot be read", answers.ChannelStable, "", "", nil, true, false},
-		{"pull fails", answers.ChannelStable, "1.15.9", "", errors.New("offline"), true, false},
-		{"beta is always pulled", answers.ChannelBeta, "1.16.0", "1.16.0", nil, true, true},
+		{"pull fails", answers.ChannelStable, "old", "", errors.New("offline"), true, false},
+		{"an image without the change", answers.ChannelBeta, "other", "other", nil, true, false},
+		{"beta is always pulled", answers.ChannelBeta, "new", "new", nil, true, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -115,15 +132,10 @@ func TestEnsureProxySupport(t *testing.T) {
 				return nil
 			}
 			f.outputs = func(line string) (string, error) {
-				switch {
-				case version == "":
+				if version == "" {
 					return "", errors.New("no image")
-				case strings.HasPrefix(line, "docker image inspect"):
-					return c.channel, nil
-				case strings.HasPrefix(line, "docker run --rm --network none --entrypoint cat"):
-					return "APP_VERSION = \"" + version + "\"\n", nil
 				}
-				return "", errors.New("unexpected " + line)
+				return marker(version, line, "docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint cat ghcr.io/chr0nzz/traefik-manager:")
 			}
 			a := answers.Defaults(answers.ModeTMDocker)
 			a.Dir = t.TempDir()
@@ -149,7 +161,7 @@ func TestEnsureProxySupport(t *testing.T) {
 
 func TestSwitchChannelKeepsTheFileWhenTheImageIsOlder(t *testing.T) {
 	f := newFakeHost(t)
-	f.outputs = func(string) (string, error) { return "1.15.9", nil }
+	f.outputs = func(string) (string, error) { return "", errors.New("no such file") }
 	st := proxyState(t, answers.ModeTMDocker, oldProxyEnv)
 	st.Answers.Hosts.Manager = "tm.example.com"
 	st.Answers.Channel = answers.ChannelBeta
@@ -167,7 +179,7 @@ func TestSwitchChannelKeepsTheFileWhenTheImageIsOlder(t *testing.T) {
 func TestReconfigureKeepsTheFileWhenTheImageIsOlder(t *testing.T) {
 	t.Setenv("TM_REGISTRY", filepath.Join(t.TempDir(), "registry.yml"))
 	f := newFakeHost(t)
-	f.outputs = func(string) (string, error) { return "1.15.9", nil }
+	f.outputs = func(string) (string, error) { return "", errors.New("no such file") }
 	st := proxyState(t, answers.ModeTMDocker, oldProxyEnv)
 	st.Answers.Hosts.Manager = "tm.example.com"
 	path := filepath.Join(st.Dir, "docker-compose.yml")
@@ -179,5 +191,24 @@ func TestReconfigureKeepsTheFileWhenTheImageIsOlder(t *testing.T) {
 	}
 	if after, _ := os.ReadFile(path); string(after) != string(before) {
 		t.Fatal("docker-compose.yml must stay as it was")
+	}
+}
+
+func TestInstallStopsWhenTheImageIsOlder(t *testing.T) {
+	f := newFakeHost(t)
+	f.outputs = func(string) (string, error) { return "", errors.New("no such file") }
+	st := proxyState(t, answers.ModeTMDocker, oldProxyEnv)
+	a := &st.Answers
+	a.Dir = filepath.Join(t.TempDir(), "new")
+	a.Hosts.Manager = "tm.example.com"
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{}), Compose: []string{"false"}, Yes: true}
+	if _, err := in.Install(context.Background(), a, Options{}); err == nil || !strings.Contains(err.Error(), proxyMinVersion) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(a.Dir); err == nil {
+		t.Fatal("nothing may be written")
+	}
+	if _, err := in.Install(context.Background(), a, Options{DryRun: true, OutputDir: t.TempDir()}); err != nil {
+		t.Fatalf("a dry run needs no image: %v", err)
 	}
 }
