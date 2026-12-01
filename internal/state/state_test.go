@@ -11,6 +11,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/chr0nzz/tm-cli/internal/answers"
+	"github.com/chr0nzz/tm-cli/internal/testguard"
 )
 
 var placeholders = []string{
@@ -42,7 +43,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("TM_REGISTRY", filepath.Join(dir, "installs.yml"))
-	code := m.Run()
+	code := testguard.Run(m)
 	os.RemoveAll(dir)
 	os.Exit(code)
 }
