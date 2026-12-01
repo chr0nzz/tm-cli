@@ -272,7 +272,7 @@ func (in *Installer) waitHealthy(ctx context.Context, st *state.State, timeout t
 }
 
 func (in *Installer) SwitchChannel(ctx context.Context, st *state.State, channel string) error {
-	if st.Answers.Channel == channel {
+	if st.Answers.Channel == channel && !in.onOtherChannel(st, channel) {
 		return nil
 	}
 	a := st.Answers.Clone()
@@ -305,6 +305,15 @@ func (in *Installer) SwitchChannel(ctx context.Context, st *state.State, channel
 	}
 	in.channelSwitched(st, channel)
 	return nil
+}
+
+func (in *Installer) onOtherChannel(st *state.State, channel string) bool {
+	if !st.Mode.IsDocker() {
+		return false
+	}
+	_, image := composeService(in.composeImages(st), appName(st))
+	tag := state.ImageTag(image)
+	return channel == answers.ChannelStable && tag == answers.ChannelBeta || channel == answers.ChannelBeta && tag == "latest"
 }
 
 func (in *Installer) channelSwitched(st *state.State, channel string) {
