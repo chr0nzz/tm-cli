@@ -115,7 +115,7 @@ func (in *Installer) buildNativeVenv(ctx context.Context, dir, builder string) e
 	return nil
 }
 
-func (in *Installer) updateNative(ctx context.Context, st *state.State) error {
+func (in *Installer) updateNative(ctx context.Context, st *state.State) (bool, error) {
 	a := st.Answers.Clone()
 	if in.channel != "" {
 		a.Channel = in.channel
@@ -124,7 +124,7 @@ func (in *Installer) updateNative(ctx context.Context, st *state.State) error {
 	in.UI.Step("Updating Traefik Manager in " + dir)
 	builder, err := in.buildUser(ctx, a)
 	if err != nil {
-		return err
+		return false, err
 	}
 	branch := a.GitBranch()
 	before := in.gitHead(ctx, builder, dir)
@@ -135,7 +135,7 @@ func (in *Installer) updateNative(ctx context.Context, st *state.State) error {
 	}
 	for i, step := range pull {
 		if err := in.runBuild(ctx, builder, dir, step...); err != nil {
-			return err
+			return false, err
 		}
 		if i == 1 && a.Channel != st.Answers.Channel {
 			in.channelSwitched(st, a.Channel)
@@ -145,7 +145,7 @@ func (in *Installer) updateNative(ctx context.Context, st *state.State) error {
 	if !in.Force && before != "" && before == after {
 		in.UI.OK("Traefik Manager is already up to date, nothing to rebuild")
 		in.UI.Info("run tm update --force to reinstall the dependencies and rebuild the assets anyway")
-		return nil
+		return false, nil
 	}
 	build := [][]string{
 		{filepath.Join(dir, "venv", "bin", "pip"), "install", "-q", "--no-cache-dir", "-r", filepath.Join(dir, "requirements.txt"), "gunicorn"},
@@ -153,14 +153,14 @@ func (in *Installer) updateNative(ctx context.Context, st *state.State) error {
 	}
 	for _, step := range build {
 		if err := in.runBuild(ctx, builder, dir, step...); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if err := systemctl(ctx, "restart", nativeUnit); err != nil {
-		return err
+		return false, err
 	}
 	in.UI.OK("Traefik Manager updated and restarted")
-	return nil
+	return true, nil
 }
 
 func (in *Installer) gitHead(ctx context.Context, builder, dir string) string {

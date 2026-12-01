@@ -418,10 +418,11 @@ func handleExisting(ctx context.Context, u *ui.UI, inst *installer.Installer, st
 	}
 	switch choice {
 	case "update":
-		if err := inst.Update(ctx, st); err != nil {
+		err := inst.Update(ctx, st)
+		if err != nil && !errors.Is(err, installer.ErrAppDown) {
 			return false, err
 		}
-		return false, inst.Status(ctx, st)
+		return false, errors.Join(inst.Status(ctx, st), err)
 	case "reconfigure":
 		return false, runReconfigure(ctx, u, inst, st, "", tty)
 	case "another":

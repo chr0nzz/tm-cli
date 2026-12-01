@@ -36,6 +36,7 @@ type ServiceStatus struct {
 type Health struct {
 	URL     string
 	OK      bool
+	Code    int
 	Version string
 	Err     string
 }
@@ -233,6 +234,7 @@ func probe(ctx context.Context, url, hostHeader string) Health {
 		return h
 	}
 	defer resp.Body.Close()
+	h.Code = resp.StatusCode
 	if resp.StatusCode != http.StatusOK {
 		h.Err = fmt.Sprintf("http %d", resp.StatusCode)
 		return h

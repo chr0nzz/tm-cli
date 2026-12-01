@@ -3,12 +3,17 @@ package installer
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -102,7 +107,7 @@ func TestNativeChannelFollowsTheCheckout(t *testing.T) {
 		if err := in.SwitchChannel(context.Background(), st, "beta"); err != nil {
 			t.Fatal(err)
 		}
-		if err := in.updateNative(context.Background(), st); (err != nil) != (fail != "") {
+		if _, err := in.updateNative(context.Background(), st); (err != nil) != (fail != "") {
 			t.Fatalf("%s: err = %v", fail, err)
 		}
 		if !strings.Contains(strings.Join(n.ran, "\n"), "fetch origin dev") {
@@ -117,18 +122,232 @@ func TestNativeChannelFollowsTheCheckout(t *testing.T) {
 		again := quiet()
 		st = reload(t, st)
 		n.ran = nil
-		if err := again.updateNative(context.Background(), st); err != nil || !strings.Contains(strings.Join(n.ran, "\n"), "checkout dev") {
+		if _, err := again.updateNative(context.Background(), st); err != nil || !strings.Contains(strings.Join(n.ran, "\n"), "checkout dev") {
 			t.Fatalf("a plain update must stay on dev: %v %v", err, n.ran)
 		}
 		n.ran = nil
 		if err := again.SwitchChannel(context.Background(), st, "stable"); err != nil {
 			t.Fatal(err)
 		}
-		if err := again.updateNative(context.Background(), st); err != nil || !strings.Contains(strings.Join(n.ran, "\n"), "checkout main") {
+		if _, err := again.updateNative(context.Background(), st); err != nil || !strings.Contains(strings.Join(n.ran, "\n"), "checkout main") {
 			t.Fatalf("back to stable: %v %v", err, n.ran)
 		}
 		if got := reload(t, st).Answers.Channel; got != "stable" {
 			t.Fatalf("saved %q", got)
+		}
+	}
+}
+
+func quickUpdates(t *testing.T) {
+	t.Helper()
+	timeout, settle, poll := updateTimeout, updateSettle, updatePoll
+	t.Cleanup(func() { updateTimeout, updateSettle, updatePoll = timeout, settle, poll })
+	updateTimeout, updateSettle, updatePoll = 400*time.Millisecond, 150*time.Millisecond, 10*time.Millisecond
+}
+
+func appPort(t *testing.T, code int) string {
+	t.Helper()
+	if code == 0 {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		_, port, _ := net.SplitHostPort(l.Addr().String())
+		return port
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }))
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.Port()
+}
+
+func TestCheckUpdated(t *testing.T) {
+	cases := []struct {
+		name     string
+		code     int
+		answered bool
+		unit     string
+		flap     bool
+		want     string
+	}{
+		{"healthy", 200, true, "active", false, ""},
+		{"healthy while the unit state is unknown", 200, true, "", false, ""},
+		{"stopped answering", 0, true, "active", false, "does not answer"},
+		{"errors after it answered", 500, true, "active", false, "does not answer"},
+		{"unknown state and stopped answering", 0, true, "", false, "does not answer"},
+		{"no health endpoint in the older version", 404, true, "active", false, ""},
+		{"never reachable and running", 0, false, "active", false, ""},
+		{"never reachable and reloading", 0, false, "reloading", false, ""},
+		{"never reachable and unknown", 0, false, "", false, ""},
+		{"failed", 0, false, "failed", false, "not running"},
+		{"waiting for a restart", 0, false, "activating", false, "not running"},
+		{"restart loop seen as active", 0, false, "active", true, "keeps restarting"},
+		{"restart loop behind another program on the port", 404, true, "active", true, "keeps restarting"},
+	}
+	for _, mode := range []answers.Mode{answers.ModeTMNative, answers.ModeFullNative, answers.ModeAgentBinary} {
+		for _, c := range cases {
+			t.Run(string(mode)+" "+c.name, func(t *testing.T) {
+				f := newFakeHost(t)
+				quickUpdates(t)
+				unit, restarts := nativeUnit, 3
+				if mode == answers.ModeAgentBinary {
+					unit = agentUnit
+				}
+				f.outputs = func(line string) (string, error) {
+					if line != "systemctl show -p ActiveState -p NRestarts "+unit || c.unit == "" {
+						return "", errors.New("unknown")
+					}
+					if c.flap {
+						restarts++
+					}
+					return "NRestarts=" + strconv.Itoa(restarts) + "\nActiveState=" + c.unit, nil
+				}
+				a := answers.Defaults(mode)
+				a.Native.Port = appPort(t, c.code)
+				a.Agent.Port = a.Native.Port
+				err := quiet().checkUpdated(context.Background(), state.New(a, "test", ""), c.answered, "")
+				if c.want == "" && err != nil || c.want != "" && (!errors.Is(err, ErrAppDown) || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "tm logs")) {
+					t.Fatalf("want %q, got %v", c.want, err)
+				}
+			})
+		}
+	}
+}
+
+func TestCheckUpdatedStopsOnInterrupt(t *testing.T) {
+	newFakeHost(t)
+	quickUpdates(t)
+	a := answers.Defaults(answers.ModeTMNative)
+	a.Native.Port = appPort(t, 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := quiet().checkUpdated(ctx, state.New(a, "test", ""), true, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUpdateNativeReportsWhetherItRestarted(t *testing.T) {
+	_, a := newNativeHost(t, "alice", "alice")
+	outputCmd = func(*exec.Cmd) (string, error) { return "same", nil }
+	if updated, err := quiet().updateNative(context.Background(), state.New(a, "test", "")); err != nil || updated {
+		t.Fatalf("nothing changed: %v %v", updated, err)
+	}
+	in := quiet()
+	in.Force = true
+	if updated, err := in.updateNative(context.Background(), state.New(a, "test", "")); err != nil || !updated {
+		t.Fatalf("forced: %v %v", updated, err)
+	}
+}
+
+func fakeDocker(t *testing.T, recreate bool, status, count string) {
+	t.Helper()
+	bin := t.TempDir()
+	after := "old"
+	if recreate {
+		after = "new"
+	}
+	script := `#!/bin/sh
+case "$*" in
+*" ps -a -q traefik-manager"*) echo "a warning" >&2; if [ -f ` + bin + `/up ]; then echo ` + after + `; else echo old; fi ;;
+*" up -d"*) touch ` + bin + `/up ;;
+"inspect --format {{.State.Status}} {{.RestartCount}} ` + after + `") echo x >> ` + bin + `/n; echo "` + status + ` ` + count + `" ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestDockerUpdateFailsOnlyWhenTheNewContainerIsDown(t *testing.T) {
+	cases := []struct {
+		name          string
+		component     string
+		traefik       bool
+		recreate      bool
+		status, count string
+		code          int
+		want          string
+	}{
+		{"healthy", ComponentAll, false, true, "running", "0", 200, ""},
+		{"restarting", ComponentAll, false, true, "restarting", "4", 0, "keeps restarting"},
+		{"exited", ComponentApp, false, true, "exited", "0", 0, "not running"},
+		{"counting restarts while running", ComponentAll, false, true, "running", "$(wc -l < ${0%/*}/n | tr -d ' ')", 0, "keeps restarting"},
+		{"running but never reachable", ComponentAll, false, true, "running", "0", 0, ""},
+		{"running behind traefik on a domain that does not answer", ComponentAll, true, true, "running", "0", 0, ""},
+		{"restarting behind traefik", ComponentAll, true, true, "restarting", "4", 0, "keeps restarting"},
+		{"nothing changed", ComponentAll, false, false, "restarting", "4", 0, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			quickUpdates(t)
+			fakeDocker(t, c.recreate, c.status, c.count)
+			a := dockerAnswers(t)
+			a.Access.Port = appPort(t, c.code)
+			a.Access.ViaTraefik = c.traefik
+			a.Hosts.Manager = "manager.invalid"
+			compose := "services:\n  traefik-manager:\n    image: ghcr.io/chr0nzz/traefik-manager:latest\n"
+			if err := os.WriteFile(filepath.Join(a.Dir, "docker-compose.yml"), []byte(compose), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			in := quiet()
+			in.Compose = []string{"docker", "compose"}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			err := in.UpdateComponents(ctx, state.New(a, "test", ""), UpdateOptions{Component: c.component})
+			if c.want == "" && err != nil || c.want != "" && (!errors.Is(err, ErrAppDown) || !strings.Contains(err.Error(), c.want)) {
+				t.Fatalf("want %q, got %v", c.want, err)
+			}
+		})
+	}
+}
+
+func TestOwnPortIsFalseBehindTraefik(t *testing.T) {
+	for _, mode := range answers.Modes {
+		for _, via := range []bool{true, false} {
+			a := answers.Defaults(mode)
+			a.Access.ViaTraefik = via
+			want := mode != answers.ModeFull && (mode != answers.ModeTMDocker || !via)
+			if got := ownPort(state.New(a, "test", "")); got != want {
+				t.Errorf("%s via traefik %v: %v", mode, via, got)
+			}
+		}
+	}
+}
+
+func TestNativeUpdateFailsWhenTheAppStopsAnswering(t *testing.T) {
+	for _, changed := range []bool{true, false} {
+		quickUpdates(t)
+		n, a := newNativeHost(t, "alice", "alice")
+		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		defer srv.Close()
+		u, err := url.Parse(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Native.Port = u.Port()
+		heads := 0
+		outputCmd = func(*exec.Cmd) (string, error) {
+			if changed {
+				heads++
+			}
+			return strconv.Itoa(heads), nil
+		}
+		n.onRun = func(line string) error {
+			if strings.Contains(line, " pull") && !changed || strings.Contains(line, "restart") {
+				srv.Close()
+			}
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		err = quiet().UpdateComponents(ctx, state.New(a, "test", ""), UpdateOptions{Component: ComponentApp})
+		if errors.Is(err, ErrAppDown) != changed || !changed && err != nil {
+			t.Fatalf("changed %v: %v", changed, err)
 		}
 	}
 }
