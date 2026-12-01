@@ -170,6 +170,23 @@ func TestCheckTrusted(t *testing.T) {
 	check("world writable", file, false, false)
 	set(file, 0o664)
 	check("private group", file, false, true)
+	origPasswd := passwd
+	passwd = ""
+	check("users cannot be listed", file, false, false)
+	passwd = origPasswd
+	origXattr := getxattr
+	defer func() { getxattr = origXattr }()
+	for name, reply := range map[string]error{"file with an ACL": nil, "unreadable ACL": syscall.EIO} {
+		getxattr = func(string, string, []byte) (int, error) { return 1, reply }
+		if reply != nil {
+			getxattr = func(string, string, []byte) (int, error) { return -1, reply }
+		}
+		check(name, file, false, false)
+	}
+	getxattr = origXattr
+	withAccounts(t, me, Account{Name: "bob", UID: uint32(me), GID: gid + 1})
+	check("not the primary group of the owner", file, false, false)
+	withAccounts(t, me, bob)
 	group += "bob"
 	check("private group listing the owner", file, false, true)
 	group += ",eve"

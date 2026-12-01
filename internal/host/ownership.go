@@ -152,8 +152,10 @@ func CheckTrusted(path string, dir bool) error {
 	return nil
 }
 
+var getxattr = syscall.Getxattr
+
 func hasACL(path string) bool {
-	n, err := syscall.Getxattr(path, "system.posix_acl_access", nil)
+	n, err := getxattr(path, "system.posix_acl_access", nil)
 	return n > 0 || err != nil && !errors.Is(err, syscall.ENODATA) && !errors.Is(err, syscall.ENOTSUP)
 }
 
@@ -171,12 +173,18 @@ func privateGroup(uid string, gid uint32) bool {
 	if len(group) != 4 || group[0] != acct.Name || group[3] != "" && group[3] != acct.Name {
 		return false
 	}
+	listed := false
 	for _, line := range strings.Split(getent("passwd"), "\n") {
-		if f := strings.Split(line, ":"); len(f) > 3 && f[3] == ID(gid) && f[2] != uid {
+		f := strings.Split(line, ":")
+		if len(f) < 4 || f[3] != ID(gid) {
+			continue
+		}
+		if f[2] != uid {
 			return false
 		}
+		listed = true
 	}
-	return true
+	return listed
 }
 
 func ID(n uint32) string { return strconv.FormatUint(uint64(n), 10) }
