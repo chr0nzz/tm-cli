@@ -66,8 +66,13 @@ func TestRunAsDoesNotWaitForBackgroundChildren(t *testing.T) {
 	pipeWait = 100 * time.Millisecond
 	defer func() { pipeWait = orig }()
 	start := time.Now()
+	pids := filepath.Join(t.TempDir(), "pids")
+	defer func() {
+		data, _ := os.ReadFile(pids)
+		exec.Command("kill", strings.Fields(string(data))...).Run()
+	}()
 	command := func(script string) *exec.Cmd {
-		return RunAs(context.Background(), CurrentUser(), "sh", "-c", script)
+		return RunAs(context.Background(), CurrentUser(), "sh", "-c", strings.Replace(script, "&", "& echo $! >> "+pids+";", 1))
 	}
 	if err := Run(command("sleep 20 & exit 0")); err != nil {
 		t.Errorf("Run: %v", err)
