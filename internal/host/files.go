@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -33,28 +34,13 @@ func NeedsPrivilege(path string) bool {
 	}
 }
 
-func owned(path string) bool {
-	if IsRoot() {
-		return true
-	}
-	fi, err := os.Stat(path)
-	if err != nil {
-		return false
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return false
-	}
-	return int(st.Uid) == geteuid()
-}
-
 func octal(mode os.FileMode) string {
 	return fmt.Sprintf("%04o", mode.Perm())
 }
 
 func WriteFile(path string, data []byte, mode os.FileMode) error {
 	if !NeedsPrivilege(path) {
-		if err := writeAtomic(path, data, mode); err == nil {
+		if err := WriteAtomic(path, data, mode); err == nil {
 			return nil
 		} else if !errors.Is(err, fs.ErrPermission) {
 			return err
@@ -75,7 +61,7 @@ func WriteFile(path string, data []byte, mode os.FileMode) error {
 	return Run(Privileged(context.Background(), "install", "-m", octal(mode), "-D", tmp.Name(), path))
 }
 
-func writeAtomic(path string, data []byte, mode os.FileMode) error {
+func WriteAtomic(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -89,10 +75,11 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 		tmp.Close()
 		return err
 	}
-	if err := tmp.Close(); err != nil {
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
 		return err
 	}
-	if err := os.Chmod(tmp.Name(), mode); err != nil {
+	if err := tmp.Close(); err != nil {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
@@ -109,16 +96,26 @@ func MkdirAll(path string, mode os.FileMode) error {
 		if err := os.Mkdir(path, mode); err != nil {
 			return err
 		}
-		return os.Chmod(path, mode)
+		return chmodNewDir(path, mode)
 	}
 	return Run(Privileged(context.Background(), "mkdir", "-p", "-m", octal(mode), path))
 }
 
-func Chmod(path string, mode os.FileMode) error {
-	if owned(path) {
-		return os.Chmod(path, mode)
+func chmodNewDir(path string, mode os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
 	}
-	return Run(Privileged(context.Background(), "chmod", octal(mode), path))
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || fi.Mode().Perm() == mode {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if _, err := f.ReadDir(1); !ok || int(st.Uid) != geteuid() || !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%s changed while it was created", path)
+	}
+	return f.Chmod(mode)
 }
 
 func ReadFile(path string) ([]byte, error) {

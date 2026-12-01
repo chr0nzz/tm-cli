@@ -41,9 +41,6 @@ func TestSudoFallbacks(t *testing.T) {
 	if err := MkdirAll("/proc/nope/data", 0o750); err != nil {
 		t.Errorf("MkdirAll: %v", err)
 	}
-	if err := Chmod("/etc/hostname", 0o644); err != nil {
-		t.Errorf("Chmod: %v", err)
-	}
 	if err := Systemctl(ctx, "daemon-reload"); err != nil {
 		t.Errorf("Systemctl: %v", err)
 	}
@@ -87,7 +84,6 @@ func TestSudoFallbacks(t *testing.T) {
 	want := []string{
 		"install -m 0600 -D <tmp> /proc/nope/tm/env",
 		"mkdir -p -m 0750 /proc/nope/data",
-		"chmod 0644 /etc/hostname",
 		"systemctl daemon-reload",
 		"systemctl status tma",
 		"journalctl -u traefik-manager --no-pager -n 50",
@@ -130,9 +126,6 @@ func TestDirectPathsSkipSudo(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := MkdirAll(filepath.Join(dir, "d"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := Chmod(filepath.Join(dir, "f"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ReadFile(filepath.Join(dir, "f")); err != nil {

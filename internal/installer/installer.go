@@ -210,17 +210,11 @@ func (in *Installer) dryRun(a *answers.Answers, out *render.Output, outputDir st
 	}
 	for _, f := range out.Files {
 		p := filepath.Join(outputDir, strings.TrimPrefix(f.Path, "/"))
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			return err
-		}
 		mode := f.Mode
 		if mode == 0 {
 			mode = 0o644
 		}
-		if err := os.WriteFile(p, []byte(f.Content), mode); err != nil {
-			return err
-		}
-		if err := os.Chmod(p, mode); err != nil {
+		if err := host.WriteAtomic(p, []byte(f.Content), mode); err != nil {
 			return err
 		}
 		in.UI.OK(strings.TrimPrefix(f.Path, "/"))
