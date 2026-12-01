@@ -39,6 +39,8 @@ type Options struct {
 	OutputDir string
 }
 
+var mkdirAll = host.MkdirAll
+
 var ErrAborted = errors.New("aborted")
 
 const traefikStaticRel = "traefik/traefik.yml"
@@ -106,7 +108,7 @@ func (in *Installer) writeOutput(a *answers.Answers, out *render.Output, st *sta
 	base := a.Dir
 	for _, d := range out.Dirs {
 		p := resolvePath(base, d)
-		if err := host.MkdirAll(p, 0o755); err != nil {
+		if err := mkdirAll(p, 0o755); err != nil {
 			return fmt.Errorf("create %s: %w", p, err)
 		}
 	}

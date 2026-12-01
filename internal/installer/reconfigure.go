@@ -120,6 +120,13 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 			return err
 		}
 	}
+	if hand == nil && usesSignalDir(a) {
+		owner := user
+		if a.Mode == answers.ModeFullNative {
+			owner = nativeUser
+		}
+		in.prepareSignalDir(ctx, a, owner)
+	}
 	if err := in.installCrowdSecPackage(ctx, a); err != nil {
 		return err
 	}
@@ -174,7 +181,7 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 			return err
 		}
 		if a.UsesRestart() {
-			in.prepareSignalDir(ctx, a, nativeUser)
+			in.checkSignalDir(a, nativeUser)
 		}
 		if err := host.Systemctl(ctx, "daemon-reload"); err != nil {
 			return err
@@ -204,7 +211,7 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 			}
 		}
 		if a.Mounts.StaticConfig && a.Restart.Method == answers.RestartPoisonPill {
-			in.prepareSignalDir(ctx, a, user)
+			in.checkSignalDir(a, user)
 		}
 		if err := host.Systemctl(ctx, "daemon-reload"); err != nil {
 			return err

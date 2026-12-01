@@ -446,3 +446,33 @@ func TestPasswordResetRunsAsTheVerifiedUser(t *testing.T) {
 		}
 	}
 }
+
+func TestReconfigureCreatesTheSignalDirAsTheServiceUser(t *testing.T) {
+	t.Setenv("TM_REGISTRY", filepath.Join(t.TempDir(), "registry.yml"))
+	n, a := newNativeHost(t, nativeUser, nativeUser)
+	a.Native.ServiceUser = true
+	st := state.New(a, "test", "")
+	st.Path = filepath.Join(t.TempDir(), "tm-state.yml")
+	signal := filepath.Join(a.Native.DataDir, "signals", "restart.sig")
+	stop := errors.New("stop here")
+	var lines []string
+	n.onRun = func(line string) error {
+		lines = append(lines, line)
+		return stop
+	}
+	origMkdir := mkdirAll
+	mkdirAll = func(string, os.FileMode) error { return stop }
+	t.Cleanup(func() { mkdirAll = origMkdir })
+	err := quiet().Reconfigure(context.Background(), st, func(a *answers.Answers) error {
+		a.Mounts.StaticConfig = true
+		a.Restart.Method = answers.RestartPoisonPill
+		a.Restart.SignalFile = signal
+		return nil
+	})
+	if !errors.Is(err, stop) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], "mkdir -p "+filepath.Dir(signal)) || !strings.Contains(lines[0], "-u "+nativeUser) && os.Geteuid() != 0 {
+		t.Fatalf("the service user must create the directory first: %v", lines)
+	}
+}

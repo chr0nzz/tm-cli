@@ -294,6 +294,27 @@ func (in *Installer) prepareSignalDir(ctx context.Context, a *answers.Answers, u
 	}
 }
 
+func usesSignalDir(a *answers.Answers) bool {
+	switch a.Mode {
+	case answers.ModeFullNative:
+		return a.UsesRestart()
+	case answers.ModeTMNative:
+		return a.Mounts.StaticConfig && a.Restart.Method == answers.RestartPoisonPill
+	}
+	return false
+}
+
+func (in *Installer) checkSignalDir(a *answers.Answers, user string) {
+	dir := filepath.Dir(a.Restart.SignalFile)
+	acct, err := host.LookupAccount(user)
+	if err != nil {
+		return
+	}
+	if uid, err := ownerOf(dir); err == nil && uid != acct.UID {
+		in.UI.Warn(dir + " does not belong to " + user + ", so Traefik Manager may not be able to restart Traefik")
+	}
+}
+
 func within(base, path string) bool {
 	rel, err := filepath.Rel(base, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
