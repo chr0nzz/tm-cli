@@ -180,7 +180,11 @@ func notSystem(dir string, st *State) (*State, error) {
 		return st, nil
 	}
 	if err == nil && present(unit.Path) {
-		return Load(unit.Path)
+		st, err := Load(unit.Path)
+		if err == nil && st.Dir != "" && !sameDir(st.Dir, dir) {
+			return nil, fmt.Errorf("%s records an install in %s, but the service runs from %s: fix one of them first", unit.Path, st.Dir, dir)
+		}
+		return st, err
 	}
 	return unit, err
 }

@@ -280,8 +280,18 @@ func TestResolveKeepsTheRecordedStateOfAMatchingUnit(t *testing.T) {
 	if err := os.WriteFile(nativeUnitPath, []byte(strings.ReplaceAll(string(unit), "/opt/traefik-manager", dir)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	savedSystem(t, answers.ModeTMNative, func(st *State) { st.Answers.Native.Port = "5999" })
+	saved := savedSystem(t, answers.ModeTMNative, func(st *State) {
+		st.Answers.Native.Port = "5999"
+		st.Dir = "/srv/other"
+	})
 	t.Chdir(t.TempDir())
+	if st, err := Resolve(dir); err == nil || !strings.Contains(err.Error(), "/srv/other") || !strings.Contains(err.Error(), dir) {
+		t.Fatalf("another recorded directory must be refused: %v %v", st != nil, err)
+	}
+	saved.Dir = ""
+	if err := saved.Save(); err != nil {
+		t.Fatal(err)
+	}
 	if st, err := Resolve(dir); err != nil || st.Adopted || st.Answers.Native.Port != "5999" {
 		t.Fatalf("the recorded state must be used: %+v %v", st, err)
 	}
