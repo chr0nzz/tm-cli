@@ -84,7 +84,7 @@ func manualSteps(a *answers.Answers, user string) string {
 		files = append(files, unitPathFor(name))
 		last = append(last, "systemctl show -p User "+name+" | grep -qFx 'User="+user+"'")
 	}
-	last = append(last, "! systemctl is-active --quiet "+units, "sudo chown -hR "+user+": "+strings.Join(dirs, " "), "sudo systemctl start "+units)
+	last = append(last, "! systemctl is-active --quiet "+units, "sudo chown -hR "+user+":$(id -g "+user+") "+strings.Join(dirs, " "), "sudo systemctl start "+units)
 	steps := []string{"sudo systemctl stop " + units}
 	if user == nativeUser && !userExists(nativeUser) {
 		steps = append(steps, "sudo useradd --system --no-create-home --shell /usr/sbin/nologin "+nativeUser)

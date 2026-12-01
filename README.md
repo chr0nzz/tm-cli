@@ -199,7 +199,7 @@ sudo systemctl stop traefik-manager
 id traefik-manager || sudo useradd --system --no-create-home --shell /usr/sbin/nologin traefik-manager
 sudo sed -i -e '/^[[:space:]]*User[[:space:]]*=/d' -e 's/^\[Service\]/&\nUser=traefik-manager/' /etc/systemd/system/traefik-manager.service
 sudo systemctl daemon-reload
-systemctl show -p User traefik-manager | grep -qFx 'User=traefik-manager' && ! systemctl is-active --quiet traefik-manager && sudo chown -hR traefik-manager: /opt/traefik-manager /var/lib/traefik-manager && sudo systemctl start traefik-manager
+systemctl show -p User traefik-manager | grep -qFx 'User=traefik-manager' && ! systemctl is-active --quiet traefik-manager && sudo chown -hR traefik-manager:$(id -g traefik-manager) /opt/traefik-manager /var/lib/traefik-manager && sudo systemctl start traefik-manager
 ```
 
 | Check | How |

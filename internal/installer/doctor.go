@@ -194,7 +194,7 @@ func (in *Installer) checks(st *state.State) []Check {
 					return true, "no plugins declared"
 				}
 				return dirWritableBy(pluginsStorageDir, nativeUser)
-			}, Advice: "sudo chown -R " + nativeUser + ": " + pluginsStorageDir},
+			}, Advice: "sudo chown -hR " + nativeUser + ":$(id -g " + nativeUser + ") " + pluginsStorageDir},
 			Check{Name: "logrotate drop-in present", Soft: true, Run: func(ctx context.Context) (bool, string) {
 				if !host.Exists(render.LogrotatePath) {
 					return false, render.LogrotatePath + " missing, the access log grows forever"
@@ -357,7 +357,7 @@ func acmeWritableCheck(st *state.State) (Check, bool) {
 				return false, answers.NativeAcmePath + " is owned by " + owner
 			}
 			return true, answers.NativeAcmePath
-		}, Advice: "sudo chown " + nativeUser + ": " + answers.NativeAcmePath}, true
+		}, Advice: "sudo chown -h " + nativeUser + ":$(id -g " + nativeUser + ") " + answers.NativeAcmePath}, true
 	case answers.ModeFull, answers.ModeTMDocker, answers.ModeAgentDocker, answers.ModeAgentDockerTraefik:
 	default:
 		return Check{}, false
