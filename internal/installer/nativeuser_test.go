@@ -217,6 +217,15 @@ func TestUpdateNativeRefusesWithoutRunningAnything(t *testing.T) {
 
 func TestRunUserKeepsTheUnitUserAndRefusesAChange(t *testing.T) {
 	n, a := newNativeHost(t, "alice", "bob")
+	caller := host.CurrentUser()
+	callerAccount := host.Account{Name: caller, UID: 60009, GID: 60009}
+	lookup := host.LookupAccount
+	host.LookupAccount = func(name string) (host.Account, error) {
+		if name == caller {
+			return callerAccount, nil
+		}
+		return lookup(name)
+	}
 	in, ctx := quiet(), context.Background()
 	if got, err := in.runUser(ctx, a, a); err != nil || got != "bob" {
 		t.Fatalf("got %q %v", got, err)
@@ -228,9 +237,7 @@ func TestRunUserKeepsTheUnitUserAndRefusesAChange(t *testing.T) {
 			t.Errorf("expected a refusal with the steps, got %v", err)
 		}
 	}
-	n.unit = host.CurrentUser()
-	testAccounts[n.unit] = host.Account{Name: n.unit, UID: 60009, GID: 60009}
-	t.Cleanup(func() { delete(testAccounts, host.CurrentUser()) })
+	n.unit = caller
 	if got, err := in.runUser(ctx, a, svc); err != nil || got != n.unit {
 		t.Fatalf("a user changed by hand can be recorded: %q %v", got, err)
 	}
@@ -241,7 +248,7 @@ func TestRunUserKeepsTheUnitUserAndRefusesAChange(t *testing.T) {
 	if got, err := in.runUser(ctx, svc, svc); err != nil || got != nativeUser {
 		t.Fatalf("got %q %v", got, err)
 	}
-	testAccounts[host.CurrentUser()] = host.Account{Name: host.CurrentUser()}
+	callerAccount = host.Account{Name: caller}
 	if _, err := in.runUser(ctx, a, svc); !errors.Is(err, errInstallAsRoot) {
 		t.Errorf("the steps must not lead to root: %v", err)
 	}
