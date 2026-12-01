@@ -102,6 +102,7 @@ func (in *Installer) Status(ctx context.Context, st *state.State) error {
 		u.Blank()
 		u.Warn("files changed since tm wrote them: " + strings.Join(modified, ", "))
 	}
+	in.warnProxy(ctx, st)
 	u.Blank()
 	if !running {
 		u.Info("some services are not running, try: tm logs")
@@ -282,10 +283,12 @@ func (in *Installer) SwitchChannel(ctx context.Context, st *state.State, channel
 	if err := a.Validate(); err != nil {
 		return err
 	}
-	st.Answers.Channel = channel
 	if st.Mode.IsDocker() {
 		out, err := render.Render(render.Input{Answers: a, User: host.CurrentUser()})
 		if err != nil {
+			return err
+		}
+		if err := in.ensureProxySupport(ctx, a, out); err != nil {
 			return err
 		}
 		for _, f := range out.Files {
@@ -301,6 +304,7 @@ func (in *Installer) SwitchChannel(ctx context.Context, st *state.State, channel
 			st.OwnedFiles[f.Path] = state.Hash([]byte(f.Content))
 		}
 	}
+	st.Answers.Channel = channel
 	in.UI.OK("switched to the " + channel + " channel")
 	return nil
 }

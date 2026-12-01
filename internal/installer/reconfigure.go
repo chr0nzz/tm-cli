@@ -96,6 +96,11 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 			in.UI.Warn("keeping " + f.Path + " as is; run tm reconfigure again to apply the change later")
 		}
 	}
+	if keep, asked := overwrite[composeName]; !asked || keep {
+		if err := in.ensureProxySupport(ctx, a, out); err != nil {
+			return err
+		}
+	}
 	if err := in.installCrowdSecPackage(ctx, a); err != nil {
 		return err
 	}
