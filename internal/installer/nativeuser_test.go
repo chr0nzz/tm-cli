@@ -264,27 +264,99 @@ func TestRunUserKeepsTheUnitUserAndRefusesAChange(t *testing.T) {
 	}
 }
 
-func TestRunUserNeverPicksRootForAMissingUnit(t *testing.T) {
-	_, a := newNativeHost(t, "alice", "")
+func TestRunUserForAMissingUnit(t *testing.T) {
+	n, a := newNativeHost(t, "alice", "")
 	lookup := host.LookupAccount
-	uid := uint32(60009)
+	uid, broken := uint32(60001), false
 	host.LookupAccount = func(name string) (host.Account, error) {
+		if broken {
+			return host.Account{}, errors.New("no lookup")
+		}
 		if name == host.CurrentUser() {
 			return host.Account{Name: name, UID: uid}, nil
 		}
 		return lookup(name)
 	}
 	in, ctx := quiet(), context.Background()
+	refused := func(what string, a, prev *answers.Answers) {
+		t.Helper()
+		if got, err := in.runUser(ctx, a, prev); err == nil || !strings.Contains(err.Error(), "restore the unit file") {
+			t.Errorf("%s: got %q %v", what, got, err)
+		}
+	}
+	svc := a.Clone()
+	svc.Native.ServiceUser = true
 	if got, err := in.runUser(ctx, a, a); err != nil || got != host.CurrentUser() {
+		t.Fatalf("the owner writes it again: %q %v", got, err)
+	}
+	refused("another owner", svc, svc)
+	uid = 60002
+	refused("another caller", a, a)
+	broken = true
+	refused("an unknown caller", a, a)
+	broken, uid = false, 0
+	refused("root with a user directory", a, a)
+	n.owners[a.Native.InstallDir] = 0
+	refused("root with a root directory", a, a)
+	n.owners[a.Native.InstallDir] = testAccounts[nativeUser].UID
+	if got, err := in.runUser(ctx, svc, svc); err != nil || got != nativeUser {
 		t.Fatalf("got %q %v", got, err)
 	}
-	uid = 0
-	if got, err := in.runUser(ctx, a, a); !errors.Is(err, errInstallAsRoot) {
-		t.Fatalf("got %q %v", got, err)
+	broken = true
+	for _, name := range []string{"root", "0"} {
+		if !rootWanted(name) {
+			t.Errorf("%s is root even when the lookup fails", name)
+		}
 	}
-	a.Native.ServiceUser = true
-	if got, err := in.runUser(ctx, a, a); err != nil || got != nativeUser {
-		t.Fatalf("got %q %v", got, err)
+}
+
+func TestManualStepsGuardTheOwnerChange(t *testing.T) {
+	_, a := newNativeHost(t, nativeUser, "root")
+	full := a.Clone()
+	full.Mode = answers.ModeFullNative
+	u := "User=" + nativeUser
+	cases := []struct {
+		a            *answers.Answers
+		traefik, tm  string
+		active, runs bool
+	}{
+		{a, "", u, false, true},
+		{a, "", "User=", false, false},
+		{a, "", "User=root", false, false},
+		{a, "", u + "2", false, false},
+		{a, "", u, true, false},
+		{full, u, u, false, true},
+		{full, "User=", u, false, false},
+		{full, "User=root", u, false, false},
+		{full, u, "User=root", false, false},
+	}
+	for _, c := range cases {
+		msg := manualSteps(c.a, nativeUser)
+		i := strings.Index(msg, "systemctl show -p User")
+		line, _, _ := strings.Cut(msg[i:], "\n")
+		dir := t.TempDir()
+		log := filepath.Join(dir, "log")
+		active := "1"
+		if c.active {
+			active = "0"
+		}
+		systemctl := "#!/bin/sh\ncase \"$*\" in\n\"show -p User traefik\") echo '" + c.traefik + "';;\n\"show -p User traefik-manager\") echo '" + c.tm + "';;\nis-active*) exit " + active + ";;\nesac\n"
+		sudo := "#!/bin/sh\necho \"$*\" >> '" + log + "'\n"
+		for name, body := range map[string]string{"systemctl": systemctl, "sudo": sudo} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command("sh", "-c", line)
+		cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+		_ = cmd.Run()
+		ran, _ := os.ReadFile(log)
+		if got := strings.Contains(string(ran), "chown") && strings.Contains(string(ran), "start"); got != c.runs || !c.runs && len(ran) > 0 {
+			t.Errorf("%+v ran %q", c, ran)
+		}
+	}
+	if msg := manualSteps(full, nativeUser); !strings.Contains(msg, unitPathFor(traefikUnit)+" "+unitPathFor(nativeUnit)) {
+		t.Errorf("steps: %s", msg)
 	}
 }
 
@@ -311,7 +383,7 @@ func TestManualStepsOnlyContinueOnTheNewUser(t *testing.T) {
 			t.Errorf("%s: %q %v", name, got, err)
 		}
 	}
-	for _, user := range []string{"DOM\\user", "a/b", "a b", "-x", "a&b", ""} {
+	for _, user := range []string{"DOM\\user", "a/b", "a b", "-x", "a&b", "root", "0", ""} {
 		if msg := manualSteps(a, user); strings.Contains(msg, "sudo") || !strings.Contains(msg, serviceUserDocs) {
 			t.Errorf("%q: %s", user, msg)
 		}

@@ -67,27 +67,34 @@ func systemdUnitUser(ctx context.Context) (string, bool, error) {
 }
 
 func manualSteps(a *answers.Answers, user string) string {
-	if !plainUser.MatchString(user) {
+	if rootWanted(user) || !plainUser.MatchString(user) {
 		return "the steps are in " + serviceUserDocs
 	}
 	dirs := append([]string{a.Native.InstallDir}, serviceDirs(a)...)
 	for i, dir := range dirs {
 		dirs[i] = shellPath(dir)
 	}
-	units := nativeUnit
+	names := []string{nativeUnit}
 	if a.Mode == answers.ModeFullNative {
-		units = traefikUnit + " " + nativeUnit
+		names = []string{traefikUnit, nativeUnit}
 	}
+	units := strings.Join(names, " ")
+	var files, last []string
+	for _, name := range names {
+		files = append(files, unitPathFor(name))
+		last = append(last, "systemctl show -p User "+name+" | grep -qFx 'User="+user+"'")
+	}
+	last = append(last, "! systemctl is-active --quiet "+units, "sudo chown -hR "+user+": "+strings.Join(dirs, " "), "sudo systemctl start "+units)
 	steps := []string{"sudo systemctl stop " + units}
 	if user == nativeUser && !userExists(nativeUser) {
 		steps = append(steps, "sudo useradd --system --no-create-home --shell /usr/sbin/nologin "+nativeUser)
 	}
 	steps = append(steps,
-		"sudo sed -i -e '/^[[:space:]]*User[[:space:]]*=/d' -e 's/^\\[Service\\]/&\\nUser="+user+"/' "+unitPathFor(nativeUnit),
+		"sudo sed -i -e '/^[[:space:]]*User[[:space:]]*=/d' -e 's/^\\[Service\\]/&\\nUser="+user+"/' "+strings.Join(files, " "),
 		"sudo systemctl daemon-reload",
-		"systemctl show -p User "+nativeUnit+" | grep -qFx 'User="+user+"' && sudo chown -hR "+user+": "+strings.Join(dirs, " ")+" && sudo systemctl start "+units,
+		strings.Join(last, " && "),
 	)
-	return "to use one user for both, check that these directories hold nothing else, then run:\n    " + strings.Join(steps, "\n    ") + "\n  the last command does nothing unless the unit uses " + user + ". If it does nothing, remove User= from the drop-in files in systemctl cat " + nativeUnit + " and run the last two again\n  see " + serviceUserDocs
+	return "to use one user for both, check that these directories hold nothing else, then run:\n    " + strings.Join(steps, "\n    ") + "\n  the last command changes nothing unless " + units + " stopped and uses " + user + ". If it does nothing, remove User= from the drop-in files in systemctl cat " + units + " and run the last two again\n  see " + serviceUserDocs
 }
 
 var plainUser = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@-]*$`)
@@ -213,18 +220,18 @@ func (in *Installer) runUser(ctx context.Context, a, prev *answers.Answers) (str
 	if err != nil {
 		return "", err
 	}
-	if a.Native.ServiceUser != prev.Native.ServiceUser {
-		if isRootUser(want) {
-			return "", errInstallAsRoot
-		}
-		if !found || !sameUser(name, want) {
-			return "", fmt.Errorf("native.service_user cannot be changed while the service runs as another user\n  %s", manualSteps(a, want))
+	if !found {
+		if rootWanted(want) || checkOwned(a.Native.InstallDir, want) != nil {
+			return "", fmt.Errorf("%s.service is missing or not loaded, and tm only writes it again for the user that owns %s: restore the unit file and run systemctl daemon-reload, or run tm as that user", nativeUnit, a.Native.InstallDir)
 		}
 		return want, nil
 	}
-	if !found {
-		if isRootUser(want) {
+	if a.Native.ServiceUser != prev.Native.ServiceUser {
+		if rootWanted(want) {
 			return "", errInstallAsRoot
+		}
+		if !sameUser(name, want) {
+			return "", fmt.Errorf("native.service_user cannot be changed while the service runs as another user\n  %s", manualSteps(a, want))
 		}
 		return want, nil
 	}
@@ -232,6 +239,10 @@ func (in *Installer) runUser(ctx context.Context, a, prev *answers.Answers) (str
 		return "", fmt.Errorf("%s.service runs as %s instead of %s\n  %s", nativeUnit, name, nativeUser, manualSteps(a, nativeUser))
 	}
 	return name, nil
+}
+
+func rootWanted(name string) bool {
+	return name == "root" || name == "0" || isRootUser(name)
 }
 
 func isRootUser(name string) bool {

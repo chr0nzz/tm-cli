@@ -183,19 +183,20 @@ A CrowdSec update upgrades only the `crowdsec` package (apt, dnf, yum, zypper), 
 
 ## Changing the service user
 
-tm does not move an existing install to another user. Change the user by hand, in this order. Replace `traefik-manager` with the user it should run as, and the paths with yours. Check first that the directories hold nothing else.
+tm does not move an existing install to another user. Change the user by hand, in this order. Replace `traefik-manager` in `id`, `useradd`, `User=` and `chown` with the user it should run as, and the paths with yours. Check first that the directories hold nothing else.
 
 ```bash
 sudo systemctl stop traefik-manager
 id traefik-manager || sudo useradd --system --no-create-home --shell /usr/sbin/nologin traefik-manager
 sudo sed -i -e '/^[[:space:]]*User[[:space:]]*=/d' -e 's/^\[Service\]/&\nUser=traefik-manager/' /etc/systemd/system/traefik-manager.service
 sudo systemctl daemon-reload
-systemctl show -p User traefik-manager | grep -qFx 'User=traefik-manager' && sudo chown -hR traefik-manager: /opt/traefik-manager /var/lib/traefik-manager && sudo systemctl start traefik-manager
+systemctl show -p User traefik-manager | grep -qFx 'User=traefik-manager' && ! systemctl is-active --quiet traefik-manager && sudo chown -hR traefik-manager: /opt/traefik-manager /var/lib/traefik-manager && sudo systemctl start traefik-manager
 ```
 
 | Check | How |
 |---|---|
-| The service uses the new user | The last command does nothing until it does. Remove `User=` from the drop-in files in `systemctl cat traefik-manager`, then run the last two commands again |
+| The service uses the new user | The last command changes nothing until it does. Remove `User=` from the drop-in files in `systemctl cat traefik-manager`, then run the last two commands again |
+| Full native | Use the steps `tm update` prints, they cover Traefik too |
 | Traefik files | The user needs to read and write the Traefik files this install uses |
 | `restart.method: socket` | Add the user to the `docker` group |
 | `native.service_user` | Run `tm reconfigure --section user` and pick what the service now uses, as that user unless it is `traefik-manager` |
