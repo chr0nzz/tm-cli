@@ -269,6 +269,49 @@ func TestResolveUsesTheUnitOfAnInstallDirWithoutState(t *testing.T) {
 	}
 }
 
+func TestResolveKeepsTheRecordedStateOfAMatchingUnit(t *testing.T) {
+	unitSandbox(t)
+	dir := copyFixture(t, "tm-docker")
+	installUnit(t, "traefik-manager.service", nativeUnitPath)
+	unit, err := os.ReadFile(nativeUnitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nativeUnitPath, []byte(strings.ReplaceAll(string(unit), "/opt/traefik-manager", dir)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	savedSystem(t, answers.ModeTMNative, func(st *State) { st.Answers.Native.Port = "5999" })
+	t.Chdir(t.TempDir())
+	if st, err := Resolve(dir); err != nil || st.Adopted || st.Answers.Native.Port != "5999" {
+		t.Fatalf("the recorded state must be used: %+v %v", st, err)
+	}
+	if err := errors.Join(os.Remove(nativeStatePath), os.Symlink("/nowhere", nativeStatePath)); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := Resolve(dir); err == nil || !strings.Contains(err.Error(), nativeStatePath) {
+		t.Fatalf("a dangling state must be refused: %v %v", st != nil, err)
+	}
+}
+
+func TestResolveAgentUnitMatchesNoDirectory(t *testing.T) {
+	unitSandbox(t)
+	dir := copyFixture(t, "tm-docker")
+	chmodPath(t, dir, 0o755)
+	installUnit(t, "tma.service", agentUnitPath)
+	t.Chdir(dir)
+	for _, resolve := range []string{dir, ""} {
+		if st, err := Resolve(resolve); err != nil || st.Mode != answers.ModeTMDocker {
+			t.Errorf("Resolve(%q): %+v %v", resolve, st, err)
+		}
+	}
+	if err := errors.Join(os.Remove(agentUnitPath), os.Mkdir(nativeUnitPath, 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := Resolve(dir); err == nil {
+		t.Errorf("a unit that cannot be read must be an error, got %+v", st)
+	}
+}
+
 func TestResolveKeepsTheCheckedCurrentDirectory(t *testing.T) {
 	isolate(t)
 	dir := copyFixture(t, "tm-docker")

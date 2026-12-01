@@ -179,6 +179,9 @@ func notSystem(dir string, st *State) (*State, error) {
 	if errors.Is(err, ErrNotFound) || err == nil && (unit.Dir == "" || !sameDir(unit.Dir, dir)) {
 		return st, nil
 	}
+	if err == nil && present(unit.Path) {
+		return Load(unit.Path)
+	}
 	return unit, err
 }
 
