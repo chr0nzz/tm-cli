@@ -188,15 +188,14 @@ tm does not move an existing install to another user. Change the user by hand, i
 ```bash
 sudo systemctl stop traefik-manager
 id traefik-manager || sudo useradd --system --no-create-home --shell /usr/sbin/nologin traefik-manager
-sudo chown -hR traefik-manager: /opt/traefik-manager /var/lib/traefik-manager
-sudo sed -i 's/^User=.*/User=traefik-manager/' /etc/systemd/system/traefik-manager.service
+sudo sed -i -e '/^[[:space:]]*User[[:space:]]*=/d' -e 's/^\[Service\]/&\nUser=traefik-manager/' /etc/systemd/system/traefik-manager.service
 sudo systemctl daemon-reload
-sudo systemctl start traefik-manager
+systemctl show -p User traefik-manager | grep -qFx 'User=traefik-manager' && sudo chown -hR traefik-manager: /opt/traefik-manager /var/lib/traefik-manager && sudo systemctl start traefik-manager
 ```
 
 | Check | How |
 |---|---|
-| The service uses the new user | `systemctl show -p User traefik-manager`. If not, remove `User=` from the drop-in files in `systemctl cat traefik-manager` |
+| The service uses the new user | The last command does nothing until it does. Remove `User=` from the drop-in files in `systemctl cat traefik-manager`, then run the last two commands again |
 | Traefik files | The user needs to read and write the Traefik files this install uses |
 | `restart.method: socket` | Add the user to the `docker` group |
 | `native.service_user` | Run `tm reconfigure --section user` and pick what the service now uses, as that user unless it is `traefik-manager` |

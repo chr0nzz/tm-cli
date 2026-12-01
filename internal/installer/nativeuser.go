@@ -67,6 +67,9 @@ func systemdUnitUser(ctx context.Context) (string, bool, error) {
 }
 
 func manualSteps(a *answers.Answers, user string) string {
+	if !plainUser.MatchString(user) {
+		return "the steps are in " + serviceUserDocs
+	}
 	dirs := append([]string{a.Native.InstallDir}, serviceDirs(a)...)
 	for i, dir := range dirs {
 		dirs[i] = shellPath(dir)
@@ -80,13 +83,14 @@ func manualSteps(a *answers.Answers, user string) string {
 		steps = append(steps, "sudo useradd --system --no-create-home --shell /usr/sbin/nologin "+nativeUser)
 	}
 	steps = append(steps,
-		"sudo chown -hR "+user+": "+strings.Join(dirs, " "),
-		"sudo sed -i 's/^User=.*/User="+user+"/' "+unitPathFor(nativeUnit),
+		"sudo sed -i -e '/^[[:space:]]*User[[:space:]]*=/d' -e 's/^\\[Service\\]/&\\nUser="+user+"/' "+unitPathFor(nativeUnit),
 		"sudo systemctl daemon-reload",
-		"sudo systemctl start "+units,
+		"systemctl show -p User "+nativeUnit+" | grep -qFx 'User="+user+"' && sudo chown -hR "+user+": "+strings.Join(dirs, " ")+" && sudo systemctl start "+units,
 	)
-	return "to use one user for both, check that these directories hold nothing else, then run:\n    " + strings.Join(steps, "\n    ") + "\n  see " + serviceUserDocs
+	return "to use one user for both, check that these directories hold nothing else, then run:\n    " + strings.Join(steps, "\n    ") + "\n  the last command does nothing unless the unit uses " + user + ". If it does nothing, remove User= from the drop-in files in systemctl cat " + nativeUnit + " and run the last two again\n  see " + serviceUserDocs
 }
+
+var plainUser = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@-]*$`)
 
 var plainPath = regexp.MustCompile(`^[A-Za-z0-9_./+@-]+$`)
 
@@ -219,6 +223,9 @@ func (in *Installer) runUser(ctx context.Context, a, prev *answers.Answers) (str
 		return want, nil
 	}
 	if !found {
+		if isRootUser(want) {
+			return "", errInstallAsRoot
+		}
 		return want, nil
 	}
 	if a.Native.ServiceUser && !sameUser(name, nativeUser) {

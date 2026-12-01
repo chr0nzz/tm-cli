@@ -102,7 +102,7 @@ func newNativeHost(t *testing.T, dirOwner, unit string) (*nativeHost, *answers.A
 
 func stepsInOrder(msg string) bool {
 	at := -1
-	for _, step := range []string{"systemctl stop", "chown -hR", "s/^User=", "daemon-reload", "systemctl start", serviceUserDocs} {
+	for _, step := range []string{"systemctl stop", "User[[:space:]]*=/d", "daemon-reload", "systemctl show -p User", "&& sudo chown -hR", "&& sudo systemctl start", serviceUserDocs} {
 		next := strings.Index(msg, step)
 		if next <= at {
 			return false
@@ -254,13 +254,98 @@ func TestRunUserKeepsTheUnitUserAndRefusesAChange(t *testing.T) {
 	}
 	spaced := a.Clone()
 	spaced.Native.DataDir = "/srv/a b;c"
-	if msg := manualSteps(spaced, "alice"); !strings.Contains(msg, " '/srv/a b;c'\n") {
+	if msg := manualSteps(spaced, "alice"); !strings.Contains(msg, " '/srv/a b;c' && ") {
 		t.Errorf("steps: %s", msg)
 	}
 	full := a.Clone()
 	full.Mode = answers.ModeFullNative
 	if msg := manualSteps(full, nativeUser); !strings.Contains(msg, answers.NativeTraefikStateDir) || !strings.Contains(msg, "stop traefik traefik-manager") || !stepsInOrder(msg) {
 		t.Errorf("steps: %s", msg)
+	}
+}
+
+func TestRunUserNeverPicksRootForAMissingUnit(t *testing.T) {
+	_, a := newNativeHost(t, "alice", "")
+	lookup := host.LookupAccount
+	uid := uint32(60009)
+	host.LookupAccount = func(name string) (host.Account, error) {
+		if name == host.CurrentUser() {
+			return host.Account{Name: name, UID: uid}, nil
+		}
+		return lookup(name)
+	}
+	in, ctx := quiet(), context.Background()
+	if got, err := in.runUser(ctx, a, a); err != nil || got != host.CurrentUser() {
+		t.Fatalf("got %q %v", got, err)
+	}
+	uid = 0
+	if got, err := in.runUser(ctx, a, a); !errors.Is(err, errInstallAsRoot) {
+		t.Fatalf("got %q %v", got, err)
+	}
+	a.Native.ServiceUser = true
+	if got, err := in.runUser(ctx, a, a); err != nil || got != nativeUser {
+		t.Fatalf("got %q %v", got, err)
+	}
+}
+
+func TestManualStepsOnlyContinueOnTheNewUser(t *testing.T) {
+	_, a := newNativeHost(t, "alice", "root")
+	for name, unit := range map[string]string{
+		"no user":   "[Unit]\nDescription=x\n\n[Service]\nExecStart=/x\n",
+		"root":      "[Service]\nUser=root\nExecStart=/x\n",
+		"two users": "[Service]\n User = bob\nExecStart=/x\nUser=root\n",
+	} {
+		msg := manualSteps(a, "alice")
+		i := strings.Index(msg, "sudo sed ")
+		line, _, _ := strings.Cut(msg[i:], "\n")
+		file := filepath.Join(t.TempDir(), "unit")
+		if err := os.WriteFile(file, []byte(unit), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		line = strings.Replace(strings.TrimPrefix(line, "sudo "), unitPathFor(nativeUnit), file, 1)
+		if out, err := exec.Command("sh", "-c", line).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v %s", line, err, out)
+		}
+		got, err := os.ReadFile(file)
+		if err != nil || strings.Count(string(got), "User") != 1 || !strings.Contains(string(got), "[Service]\nUser=alice\n") {
+			t.Errorf("%s: %q %v", name, got, err)
+		}
+	}
+	for _, user := range []string{"DOM\\user", "a/b", "a b", "-x", "a&b", ""} {
+		if msg := manualSteps(a, user); strings.Contains(msg, "sudo") || !strings.Contains(msg, serviceUserDocs) {
+			t.Errorf("%q: %s", user, msg)
+		}
+	}
+}
+
+func TestInstallBuildsEverythingAsTheBuilder(t *testing.T) {
+	for _, checkout := range []bool{false, true} {
+		n, a := newNativeHost(t, "alice", "")
+		if checkout {
+			writeGitConfig(t, a.Native.InstallDir, "[remote \"origin\"]\n\turl = "+nativeRepo+"\n")
+		}
+		in, ctx := quiet(), context.Background()
+		if err := in.cloneOrPullNative(ctx, a, "alice"); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.buildNativeVenv(ctx, a.Native.InstallDir, "alice"); err != nil {
+			t.Fatal(err)
+		}
+		if len(n.cmds) != 4 {
+			t.Fatalf("ran %v", n.ran)
+		}
+		for _, cmd := range n.cmds {
+			if cmd.Dir != "/" || cmd.Stdin == nil || cmd.Stdin == os.Stdin {
+				t.Errorf("builders run in / without the terminal: %q %v", cmd.Dir, cmd.Args)
+			}
+			if os.Geteuid() == 0 {
+				if cmd.SysProcAttr == nil || cmd.SysProcAttr.Credential == nil || cmd.SysProcAttr.Credential.Uid != 60001 {
+					t.Errorf("must run as the builder: %v", cmd.Args)
+				}
+			} else if line := strings.Join(cmd.Args, " "); !strings.HasPrefix(line, "sudo -u alice ") && cmd.Err == nil {
+				t.Errorf("must run as the builder: %s", line)
+			}
+		}
 	}
 }
 
