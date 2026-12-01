@@ -318,3 +318,24 @@ func TestHash(t *testing.T) {
 		t.Fatal("sha256 hex mismatch")
 	}
 }
+
+func TestNativeStateIsOnlyReadFromItsFixedPath(t *testing.T) {
+	isolate(t)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".tm"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, ".tm", "state.yml")
+	for _, mode := range []answers.Mode{answers.ModeTMNative, answers.ModeFullNative, answers.ModeAgentBinary} {
+		body := "version: 1\nmode: " + string(mode) + "\nanswers:\n  mode: " + string(mode) + "\n"
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "only reads from") {
+			t.Errorf("%s: err = %v", mode, err)
+		}
+		if _, err := Resolve(dir); err == nil {
+			t.Errorf("%s: --dir must not accept it", mode)
+		}
+	}
+}

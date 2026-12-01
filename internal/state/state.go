@@ -113,6 +113,9 @@ func Load(path string) (*State, error) {
 	if s.Answers.Mode != s.Mode {
 		return nil, fmt.Errorf("%s: answers mode %q does not match state mode %q", path, s.Answers.Mode, s.Mode)
 	}
+	if s.Mode.IsSystemd() && path != PathFor(&s.Answers) {
+		return nil, fmt.Errorf("%s records a %s install, which tm only reads from %s", path, s.Mode, PathFor(&s.Answers))
+	}
 	if s.OwnedFiles == nil {
 		s.OwnedFiles = map[string]string{}
 	}
