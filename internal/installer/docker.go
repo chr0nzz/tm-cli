@@ -17,7 +17,10 @@ import (
 
 func (in *Installer) installDocker(ctx context.Context, a *answers.Answers, out *render.Output, st *state.State) error {
 	in.UI.Step("Creating directory structure at " + a.Dir)
-	if err := in.writeOwned(ctx, a, out, st); err != nil {
+	if err := prepareDockerDir(ctx, a.Dir); err != nil {
+		return err
+	}
+	if err := in.writeOutput(a, out, st, nil); err != nil {
 		return err
 	}
 	in.UI.Step("Pulling images")
@@ -38,21 +41,14 @@ func (in *Installer) installDocker(ctx context.Context, a *answers.Answers, out 
 	return nil
 }
 
-func (in *Installer) writeOwned(ctx context.Context, a *answers.Answers, out *render.Output, st *state.State) error {
-	if host.IsRoot() || !host.NeedsPrivilege(a.Dir) {
-		return in.writeOutput(a, out, st, nil)
+func prepareDockerDir(ctx context.Context, dir string) error {
+	if host.IsRoot() || !host.NeedsPrivilege(dir) {
+		return nil
 	}
-	user := host.CurrentUser()
-	if !host.Exists(a.Dir) {
-		if err := ensureOwned(ctx, a.Dir, user); err != nil {
-			return err
-		}
-		return in.writeOutput(a, out, st, nil)
+	if host.Exists(dir) {
+		return fmt.Errorf("%s already exists and %s cannot write to it: choose a directory that does not exist yet, or run tm as the user that owns it", dir, host.CurrentUser())
 	}
-	if err := in.writeOutput(a, out, st, nil); err != nil {
-		return err
-	}
-	return ownTree(ctx, a.Dir, user, 0)
+	return ensureOwned(ctx, dir, host.CurrentUser())
 }
 
 func (in *Installer) composeCmd(ctx context.Context, dir string, args ...string) *exec.Cmd {

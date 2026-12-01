@@ -59,17 +59,15 @@ func (in *Installer) installNative(ctx context.Context, a *answers.Answers, out 
 	if err != nil {
 		return err
 	}
+	if err := ensureOwned(ctx, a.Native.DataDir, builder); err != nil {
+		return err
+	}
+	in.prepareSignalDir(ctx, a, builder)
 	if err := in.cloneOrPullNative(ctx, a, builder); err != nil {
 		return err
 	}
 	if err := in.buildNativeVenv(ctx, dir, builder); err != nil {
 		return err
-	}
-	if err := in.prepareData(ctx, a, builder); err != nil {
-		return err
-	}
-	if a.Mounts.StaticConfig && a.Restart.Method == answers.RestartPoisonPill {
-		in.prepareSignalDir(ctx, a, builder)
 	}
 	if err := in.installCrowdSecPackage(ctx, a); err != nil {
 		return err

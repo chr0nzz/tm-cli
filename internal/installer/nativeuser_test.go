@@ -52,9 +52,9 @@ func newNativeHost(t *testing.T, dirOwner, unit string) (*nativeHost, *answers.A
 			n.owners[d] = testAccounts[dirOwner].UID
 		}
 	}
-	origOwner, origOwn, origTrusted, origUnit, origLookup, origID := ownerOf, ownPath, trustedPath, unitUser, host.LookupAccount, host.LookupAccountID
+	origOwner, origOwn, origNew, origUnit, origLookup, origID := ownerOf, createOwned, checkNewDir, unitUser, host.LookupAccount, host.LookupAccountID
 	t.Cleanup(func() {
-		ownerOf, ownPath, trustedPath, unitUser, host.LookupAccount, host.LookupAccountID = origOwner, origOwn, origTrusted, origUnit, origLookup, origID
+		ownerOf, createOwned, checkNewDir, unitUser, host.LookupAccount, host.LookupAccountID = origOwner, origOwn, origNew, origUnit, origLookup, origID
 	})
 	ownerOf = func(p string) (uint32, error) {
 		if uid, ok := n.owners[p]; ok {
@@ -62,15 +62,11 @@ func newNativeHost(t *testing.T, dirOwner, unit string) (*nativeHost, *answers.A
 		}
 		return 0, os.ErrNotExist
 	}
-	ownPath = func(_ context.Context, args ...string) error {
-		line := args[0] + " " + filepath.Base(args[1]) + " " + args[2]
-		n.owned = append(n.owned, line)
-		if args[0] == "rename" {
-			return os.Rename(args[1], filepath.Join(filepath.Dir(args[1]), args[2]))
-		}
-		return nil
+	createOwned = func(_ context.Context, path string, acct host.Account) error {
+		n.owned = append(n.owned, filepath.Base(path)+" "+acct.Name)
+		return os.MkdirAll(path, 0o755)
 	}
-	trustedPath = func(string) error { return nil }
+	checkNewDir = func(string) error { return nil }
 	origExists, origAdd, origGroup := userExists, addSystemUser, addUserToGroup
 	t.Cleanup(func() { userExists, addSystemUser, addUserToGroup = origExists, origAdd, origGroup })
 	userExists = func(string) bool { return true }
@@ -104,6 +100,18 @@ func newNativeHost(t *testing.T, dirOwner, unit string) (*nativeHost, *answers.A
 	return n, a
 }
 
+func stepsInOrder(msg string) bool {
+	at := -1
+	for _, step := range []string{"systemctl stop", "chown -hR", "s/^User=", "daemon-reload", "systemctl start", serviceUserDocs} {
+		next := strings.Index(msg, step)
+		if next <= at {
+			return false
+		}
+		at = next
+	}
+	return !strings.Contains(msg, "--section")
+}
+
 func TestBuildUser(t *testing.T) {
 	cases := []struct {
 		name, dir, unit, want string
@@ -128,7 +136,7 @@ func TestBuildUser(t *testing.T) {
 			a.Native.ServiceUser = c.service
 			got, err := quiet().buildUser(context.Background(), a)
 			if c.want == "" {
-				if err == nil || !strings.Contains(err.Error(), serviceUserSection) {
+				if err == nil || !stepsInOrder(err.Error()) {
 					t.Fatalf("expected a refusal with the way out, got %q %v", got, err)
 				}
 				return
@@ -198,7 +206,7 @@ func TestUpdateNativeRefusesWithoutRunningAnything(t *testing.T) {
 	for _, c := range [][2]string{{"root", "root"}, {"alice", "root"}, {"root", "alice"}} {
 		n, a := newNativeHost(t, c[0], c[1])
 		err := quiet().updateNative(context.Background(), a)
-		if err == nil || !strings.Contains(err.Error(), serviceUserSection) {
+		if err == nil || !stepsInOrder(err.Error()) {
 			t.Fatalf("%v: err = %v", c, err)
 		}
 		if len(n.ran) != 0 || len(n.owned) != 0 {
@@ -207,19 +215,45 @@ func TestUpdateNativeRefusesWithoutRunningAnything(t *testing.T) {
 	}
 }
 
-func TestRunUserKeepsTheUnitUser(t *testing.T) {
-	_, a := newNativeHost(t, "alice", "bob")
+func TestRunUserKeepsTheUnitUserAndRefusesAChange(t *testing.T) {
+	n, a := newNativeHost(t, "alice", "bob")
 	in, ctx := quiet(), context.Background()
 	if got, err := in.runUser(ctx, a, a); err != nil || got != "bob" {
 		t.Fatalf("got %q %v", got, err)
 	}
 	svc := a.Clone()
 	svc.Native.ServiceUser = true
-	if got, _ := in.runUser(ctx, svc, a); got != nativeUser {
-		t.Fatalf("got %q", got)
+	for _, c := range [][2]*answers.Answers{{svc, a}, {a, svc}, {svc, svc}} {
+		if _, err := in.runUser(ctx, c[0], c[1]); err == nil || !stepsInOrder(err.Error()) {
+			t.Errorf("expected a refusal with the steps, got %v", err)
+		}
 	}
-	if got, _ := in.runUser(ctx, a, svc); got == "bob" || got == nativeUser {
-		t.Fatalf("leaving the service user must use the invoking user, got %q", got)
+	n.unit = host.CurrentUser()
+	testAccounts[n.unit] = host.Account{Name: n.unit, UID: 60009, GID: 60009}
+	t.Cleanup(func() { delete(testAccounts, host.CurrentUser()) })
+	if got, err := in.runUser(ctx, a, svc); err != nil || got != n.unit {
+		t.Fatalf("a user changed by hand can be recorded: %q %v", got, err)
+	}
+	n.unit = nativeUser
+	if got, err := in.runUser(ctx, svc, a); err != nil || got != nativeUser {
+		t.Fatalf("a user changed by hand can be recorded: %q %v", got, err)
+	}
+	if got, err := in.runUser(ctx, svc, svc); err != nil || got != nativeUser {
+		t.Fatalf("got %q %v", got, err)
+	}
+	testAccounts[host.CurrentUser()] = host.Account{Name: host.CurrentUser()}
+	if _, err := in.runUser(ctx, a, svc); !errors.Is(err, errInstallAsRoot) {
+		t.Errorf("the steps must not lead to root: %v", err)
+	}
+	spaced := a.Clone()
+	spaced.Native.DataDir = "/srv/a b;c"
+	if msg := manualSteps(spaced, "alice"); !strings.Contains(msg, " '/srv/a b;c'\n") {
+		t.Errorf("steps: %s", msg)
+	}
+	full := a.Clone()
+	full.Mode = answers.ModeFullNative
+	if msg := manualSteps(full, nativeUser); !strings.Contains(msg, answers.NativeTraefikStateDir) || !strings.Contains(msg, "stop traefik traefik-manager") || !stepsInOrder(msg) {
+		t.Errorf("steps: %s", msg)
 	}
 }
 
@@ -310,114 +344,6 @@ func TestCloneOrPullRunsNothingInAForeignDirectory(t *testing.T) {
 	}
 }
 
-func TestPlanHandover(t *testing.T) {
-	in, ctx := quiet(), context.Background()
-	n, a := newNativeHost(t, "root", "root")
-	a.Native.ServiceUser = true
-	for _, f := range []string{"manager.yml", "manager.yml.bak", ".otp_key", "backups"} {
-		if err := os.WriteFile(filepath.Join(a.Native.DataDir, f), nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	h, err := in.planHandover(ctx, a, nativeUser)
-	if err != nil {
-		t.Fatalf("%+v %v", h, err)
-	}
-	if err := in.handOverData(ctx, a, h); err != nil || strings.Join(n.owned, ",") != "tree data 60003" {
-		t.Fatalf("%v %v", n.owned, err)
-	}
-
-	if err := os.WriteFile(filepath.Join(a.Native.DataDir, "photos"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := in.planHandover(ctx, a, nativeUser); err == nil || !strings.Contains(err.Error(), "photos") {
-		t.Errorf("a shared data directory must be refused: %v", err)
-	}
-	if err := os.Remove(filepath.Join(a.Native.DataDir, "photos")); err != nil {
-		t.Fatal(err)
-	}
-
-	n.owners[a.Native.DataDir] = 60002
-	if _, err := in.planHandover(ctx, a, nativeUser); err == nil {
-		t.Error("a data directory of an unrelated user must be refused")
-	}
-	trustedPath = func(string) error { return errors.New("not trusted") }
-	if _, err := in.planHandover(ctx, a, nativeUser); err == nil {
-		t.Error("an untrusted path must be refused")
-	}
-}
-
-func TestHandoverStopsWhenTheUnitRunsAsSomeoneElse(t *testing.T) {
-	n, a := newNativeHost(t, "root", "bob")
-	a.Native.ServiceUser = true
-	err := quiet().finishHandover(context.Background(), a, &handover{user: nativeUser})
-	if err == nil || !strings.Contains(err.Error(), "drop-in") {
-		t.Fatalf("err = %v", err)
-	}
-	if len(n.ran) != 0 || len(n.owned) != 0 {
-		t.Fatalf("nothing may run: %v %v", n.ran, n.owned)
-	}
-}
-
-func TestFailedRebuildPutsThePreviousInstallBack(t *testing.T) {
-	n, a := newNativeHost(t, "root", nativeUser)
-	a.Native.ServiceUser = true
-	marker := filepath.Join(a.Native.InstallDir, "previous")
-	if err := os.WriteFile(marker, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	n.onRun = func(line string) error {
-		if strings.Contains(line, "git clone") {
-			return errors.New("offline")
-		}
-		return nil
-	}
-	ownPathPrev := ownPath
-	ownPath = func(ctx context.Context, args ...string) error {
-		if args[0] == "ensure" {
-			return os.MkdirAll(args[1], 0o755)
-		}
-		return ownPathPrev(ctx, args...)
-	}
-	in, h := quiet(), &handover{user: nativeUser}
-	delete(n.owners, a.Native.InstallDir)
-	if err := in.finishHandover(context.Background(), a, h); err == nil {
-		t.Fatal("expected the clone to fail")
-	}
-	in.undoRebuild(context.Background(), a, h)
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("the previous install must be back: %v", err)
-	}
-	for _, line := range n.ran {
-		if strings.Contains(line, "stop") {
-			t.Errorf("the service must keep running: %v", n.ran)
-		}
-	}
-}
-
-func TestReconfigureRefusesTheHandoverWhenTheUnitIsKept(t *testing.T) {
-	t.Setenv("TM_REGISTRY", filepath.Join(t.TempDir(), "registry.yml"))
-	n, a := newNativeHost(t, "root", "root")
-	st := state.New(a, "test", "")
-	st.Path = filepath.Join(t.TempDir(), "tm-state.yml")
-	st.OwnedFiles = map[string]string{render.NativeUnitPath: "changed"}
-	in := quiet()
-	in.Confirm = func(string, bool) (bool, error) { return false, nil }
-	err := in.Reconfigure(context.Background(), st, func(a *answers.Answers) error {
-		a.Native.ServiceUser = true
-		return nil
-	})
-	if err == nil || !strings.Contains(err.Error(), "kept as is") {
-		t.Fatalf("err = %v", err)
-	}
-	if len(n.owned) != 0 || st.Answers.Native.ServiceUser {
-		t.Fatalf("nothing may change: %v", n.owned)
-	}
-	if _, err := os.Stat(st.Path); err == nil {
-		t.Fatal("the state must not be saved")
-	}
-}
-
 func TestPasswordResetRunsAsTheVerifiedUser(t *testing.T) {
 	for _, c := range []struct {
 		dir, unit string
@@ -447,32 +373,142 @@ func TestPasswordResetRunsAsTheVerifiedUser(t *testing.T) {
 	}
 }
 
-func TestReconfigureCreatesTheSignalDirAsTheServiceUser(t *testing.T) {
-	t.Setenv("TM_REGISTRY", filepath.Join(t.TempDir(), "registry.yml"))
+func TestReconfigureRefusesAUserChangeBeforeAnythingIsWritten(t *testing.T) {
+	n, a := newNativeHost(t, "root", "root")
+	st := state.New(a, "test", "")
+	st.Path = filepath.Join(t.TempDir(), "tm-state.yml")
+	err := quiet().Reconfigure(context.Background(), st, func(a *answers.Answers) error {
+		a.Native.ServiceUser = true
+		return nil
+	})
+	if err == nil || !stepsInOrder(err.Error()) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(n.owned) != 0 || len(n.ran) != 0 || st.Answers.Native.ServiceUser || host.Exists(st.Path) {
+		t.Fatalf("nothing may change: %v %v", n.owned, n.ran)
+	}
+}
+
+func TestReconfigureReloadsUnitsEvenWhenWritingFails(t *testing.T) {
 	n, a := newNativeHost(t, nativeUser, nativeUser)
 	a.Native.ServiceUser = true
 	st := state.New(a, "test", "")
-	st.Path = filepath.Join(t.TempDir(), "tm-state.yml")
-	signal := filepath.Join(a.Native.DataDir, "signals", "restart.sig")
 	stop := errors.New("stop here")
-	var lines []string
 	n.onRun = func(line string) error {
-		lines = append(lines, line)
-		return stop
-	}
-	origMkdir := mkdirAll
-	mkdirAll = func(string, os.FileMode) error { return stop }
-	t.Cleanup(func() { mkdirAll = origMkdir })
-	err := quiet().Reconfigure(context.Background(), st, func(a *answers.Answers) error {
-		a.Mounts.StaticConfig = true
-		a.Restart.Method = answers.RestartPoisonPill
-		a.Restart.SignalFile = signal
+		if strings.Contains(line, "mkdir -p") {
+			return stop
+		}
 		return nil
-	})
+	}
+	err := quiet().Reconfigure(context.Background(), st, func(*answers.Answers) error { return nil })
 	if !errors.Is(err, stop) {
 		t.Fatalf("err = %v", err)
 	}
-	if len(lines) != 1 || !strings.Contains(lines[0], "mkdir -p "+filepath.Dir(signal)) || !strings.Contains(lines[0], "-u "+nativeUser) && os.Geteuid() != 0 {
-		t.Fatalf("the service user must create the directory first: %v", lines)
+	if len(n.ran) == 0 || !strings.HasSuffix(n.ran[len(n.ran)-1], "systemctl daemon-reload") {
+		t.Fatalf("ran %v", n.ran)
+	}
+	if !strings.Contains(n.ran[0], "mkdir -p -- "+filepath.Join(a.Native.DataDir, "backups")) || os.Geteuid() != 0 && !strings.Contains(strings.Join(n.cmds[0].Args, " "), "-u "+nativeUser) {
+		t.Fatalf("the service user must create its directories: %v", n.cmds[0].Args)
+	}
+}
+
+func TestInstallPathsAreCheckedBeforeAnythingRuns(t *testing.T) {
+	for _, mode := range []answers.Mode{answers.ModeTMNative, answers.ModeFullNative} {
+		n, a := newNativeHost(t, nativeUser, "")
+		a.Mode = mode
+		a.Native.ServiceUser = true
+		a.Domain, a.Deployment, a.TLS.Method = "example.test", answers.DeploymentInternal, answers.TLSNone
+		a.Finalize()
+		n.owners[a.Native.DataDir] = 0
+		if mode == answers.ModeFullNative {
+			n.owners[a.Native.DataDir] = testAccounts[nativeUser].UID
+			n.owners[answers.NativeTraefikLogDir] = 0
+		}
+		_, err := quiet().Install(context.Background(), a, Options{})
+		if err == nil || !strings.Contains(err.Error(), "does not belong to "+nativeUser) {
+			t.Fatalf("%s: err = %v", mode, err)
+		}
+		if len(n.ran) != 0 || len(n.owned) != 0 {
+			t.Fatalf("%s: nothing may run: %v %v", mode, n.ran, n.owned)
+		}
+	}
+}
+
+func TestEnsureOwnedNeverTakesAnExistingDirectory(t *testing.T) {
+	n, a := newNativeHost(t, "root", "")
+	if err := ensureOwned(context.Background(), a.Native.DataDir, nativeUser); err == nil || len(n.owned) != 0 {
+		t.Fatalf("%v %v", err, n.owned)
+	}
+	fresh := a.Native.DataDir + "-new"
+	if err := ensureOwned(context.Background(), fresh, nativeUser); err != nil || len(n.owned) != 1 {
+		t.Fatalf("%v %v", err, n.owned)
+	}
+}
+
+func TestServiceFilesAreWrittenAsTheServiceUser(t *testing.T) {
+	n, a := newNativeHost(t, nativeUser, nativeUser)
+	a.Native.ServiceUser = true
+	in := quiet()
+	in.useServiceUser(nativeUser)
+	file := filepath.Join(a.Native.DataDir, "f")
+	out := &render.Output{Files: []render.File{{Path: file, Content: "x", Mode: 0o600}}}
+	if err := in.writeOutput(a, out, state.New(a, "test", ""), nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.cmds) != 1 || !strings.HasSuffix(strings.Join(n.cmds[0].Args, " "), "sh "+file+" 0600") || n.cmds[0].Stdin == nil {
+		t.Fatalf("ran %v", n.ran)
+	}
+	if host.Exists(file) {
+		t.Fatal("the caller must not write it")
+	}
+	in.useServiceUser("root")
+	if in.serviceOwned(a, file) {
+		t.Fatal("root is not a service user")
+	}
+}
+
+func TestBackupOfServiceFilesSkipsLinks(t *testing.T) {
+	_, a := newNativeHost(t, nativeUser, nativeUser)
+	a.Mode = answers.ModeFullNative
+	orig := serviceBackupDir
+	serviceBackupDir = filepath.Join(t.TempDir(), "backups")
+	t.Cleanup(func() { serviceBackupDir = orig })
+	in := quiet()
+	in.useServiceUser(nativeUser)
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("s"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(a.Native.DataDir, "traefik.yml")
+	if err := os.Symlink(secret, file); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.backup(a, file); err == nil || host.Exists(serviceBackupDir) {
+		t.Fatalf("a link must not be copied: %v", err)
+	}
+	if err := errors.Join(os.Remove(file), os.WriteFile(file, []byte("c"), 0o640), os.Chmod(file, 0o640)); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.backup(a, file); err != nil {
+		t.Fatal(err)
+	}
+	found, _ := filepath.Glob(filepath.Join(serviceBackupDir, "traefik.yml.bak-*"))
+	if len(found) != 1 {
+		t.Fatalf("backups %v", found)
+	}
+	fi, _ := os.Stat(found[0])
+	dir, _ := os.Stat(serviceBackupDir)
+	if fi.Mode().Perm() != 0o640 || dir.Mode().Perm() != 0o700 {
+		t.Fatalf("modes %v %v", fi.Mode(), dir.Mode())
+	}
+}
+
+func TestDockerNeverTakesAnExistingDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root")
+	}
+	n, _ := newNativeHost(t, "", "")
+	if err := prepareDockerDir(context.Background(), "/opt"); err == nil || len(n.owned) != 0 {
+		t.Fatalf("%v %v", err, n.owned)
 	}
 }

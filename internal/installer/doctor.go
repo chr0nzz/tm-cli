@@ -122,13 +122,14 @@ func (in *Installer) checks(st *state.State) []Check {
 		)
 	}
 	if st.Mode == answers.ModeTMNative || st.Mode == answers.ModeFullNative {
-		checks = append(checks, Check{Name: "install belongs to a regular user", Soft: true, Run: func(ctx context.Context) (bool, string) {
+		checks = append(checks, Check{Name: "one regular user owns and runs the install", Soft: true, Run: func(ctx context.Context) (bool, string) {
 			user, err := in.buildUser(ctx, a)
 			if err != nil {
-				return false, "tm update cannot rebuild it: " + err.Error()
+				detail, _, _ := strings.Cut(err.Error(), "\n")
+				return false, "tm update cannot rebuild it: " + detail
 			}
 			return true, user
-		}, Advice: serviceUserSection})
+		}, Advice: "see " + serviceUserDocs})
 	}
 	if st.Mode == answers.ModeAgentBinary {
 		checks = append(checks, Check{Name: "tma binary present", Run: func(ctx context.Context) (bool, string) {

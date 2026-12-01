@@ -170,15 +170,36 @@ tm install --dry-run --answers answers.yml --output ./out
 
 A Traefik binary update verifies the release checksum, keeps the old binary as `traefik.prev` with its owner and file capabilities, swaps the binary atomically and restarts the unit. If `/ping` does not answer within 30 seconds (or the unit is not active, when Traefik has no ping endpoint), the previous binary is restored.
 
-A Linux service update builds as the user that owns the install directory and runs the service, never as root. When they differ, or belong to root, `tm update` stops: run `tm reconfigure --section user` and choose the dedicated system user. That rebuilds the install as that user and keeps the previous one next to it as `<install dir>.old-<date>`.
+A Linux service update builds as the user that owns the install directory and runs the service, never as root. When they differ, or belong to root, `tm update` stops and prints the steps in [Changing the service user](#changing-the-service-user).
 
 | Path | Requirement |
 |---|---|
-| Install and data directory, when tm creates or hands them over | No symbolic links in the path, parent directories owned by root and not writable by others |
+| Directory tm gives to the service user | Does not exist yet, or already belongs to that user. No symbolic links in the path, parent directories owned by root and not writable by others |
 | Existing install directory | Empty, or a checkout of the Traefik Manager repository |
-| Data directory, when it is handed over | Only Traefik Manager files. Move other files away first |
 
 A CrowdSec update upgrades only the `crowdsec` package (apt, dnf, yum, zypper), restarts it when the version changed and waits for `cscli lapi status`. On Arch, run `pacman -Syu` instead. A Docker image pinned to a tag in `docker-compose.yml` is pulled at that tag, and `tm update` says so.
+
+---
+
+## Changing the service user
+
+tm does not move an existing install to another user. Change the user by hand, in this order. Replace `traefik-manager` with the user it should run as, and the paths with yours. Check first that the directories hold nothing else.
+
+```bash
+sudo systemctl stop traefik-manager
+id traefik-manager || sudo useradd --system --no-create-home --shell /usr/sbin/nologin traefik-manager
+sudo chown -hR traefik-manager: /opt/traefik-manager /var/lib/traefik-manager
+sudo sed -i 's/^User=.*/User=traefik-manager/' /etc/systemd/system/traefik-manager.service
+sudo systemctl daemon-reload
+sudo systemctl start traefik-manager
+```
+
+| Check | How |
+|---|---|
+| The service uses the new user | `systemctl show -p User traefik-manager`. If not, remove `User=` from the drop-in files in `systemctl cat traefik-manager` |
+| Traefik files | The user needs to read and write the Traefik files this install uses |
+| `restart.method: socket` | Add the user to the `docker` group |
+| `native.service_user` | Run `tm reconfigure --section user` and pick what the service now uses, as that user unless it is `traefik-manager` |
 
 ---
 

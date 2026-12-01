@@ -24,6 +24,8 @@ func signalContext() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
+var adoptDocker = adoptDockerSudo
+
 func adoptDockerSudo() {
 	if host.DockerInstalled() && !host.DockerRunning() && !host.InDockerGroup() && !host.IsRoot() && host.DockerRunsWithSudo() {
 		host.UseDockerSudo(true)
@@ -31,7 +33,7 @@ func adoptDockerSudo() {
 }
 
 func newInstaller(u *ui.UI, yes bool) *installer.Installer {
-	adoptDockerSudo()
+	adoptDocker()
 	in := installer.New(u, build.Version)
 	in.Yes = yes
 	in.AllowUnverified = allowUnverified

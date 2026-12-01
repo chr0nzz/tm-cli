@@ -9,20 +9,20 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/chr0nzz/tm-cli/internal/answers"
 	"github.com/chr0nzz/tm-cli/internal/host"
 )
 
-const serviceUserSection = "tm reconfigure --section user"
+const serviceUserDocs = "https://github.com/chr0nzz/tm-cli#changing-the-service-user"
 
 var (
 	ownerOf          = lstatOwner
-	ownPath          = host.Own
-	trustedPath      = host.CheckTrustedPath
+	createOwned      = host.CreateOwnedDir
+	checkNewDir      = host.CheckNewDir
 	unitUser         = systemdUnitUser
 	userExists       = host.UserExists
 	addSystemUser    = host.AddSystemUser
@@ -66,8 +66,49 @@ func systemdUnitUser(ctx context.Context) (string, bool, error) {
 	return user, loaded, nil
 }
 
-func ownershipError(dir, detail string) error {
-	return fmt.Errorf("%s, and tm only builds Traefik Manager as the one regular user that owns %s and runs the service: run %s and choose the dedicated system user, then run tm update again (tm update traefik and tm update crowdsec still work)", detail, dir, serviceUserSection)
+func manualSteps(a *answers.Answers, user string) string {
+	dirs := append([]string{a.Native.InstallDir}, serviceDirs(a)...)
+	for i, dir := range dirs {
+		dirs[i] = shellPath(dir)
+	}
+	units := nativeUnit
+	if a.Mode == answers.ModeFullNative {
+		units = traefikUnit + " " + nativeUnit
+	}
+	steps := []string{"sudo systemctl stop " + units}
+	if user == nativeUser && !userExists(nativeUser) {
+		steps = append(steps, "sudo useradd --system --no-create-home --shell /usr/sbin/nologin "+nativeUser)
+	}
+	steps = append(steps,
+		"sudo chown -hR "+user+": "+strings.Join(dirs, " "),
+		"sudo sed -i 's/^User=.*/User="+user+"/' "+unitPathFor(nativeUnit),
+		"sudo systemctl daemon-reload",
+		"sudo systemctl start "+units,
+	)
+	return "to use one user for both, check that these directories hold nothing else, then run:\n    " + strings.Join(steps, "\n    ") + "\n  see " + serviceUserDocs
+}
+
+var plainPath = regexp.MustCompile(`^[A-Za-z0-9_./+@-]+$`)
+
+func shellPath(p string) string {
+	if plainPath.MatchString(p) {
+		return p
+	}
+	return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
+}
+
+func sameUser(x, y string) bool {
+	ax, errX := host.LookupAccount(x)
+	ay, errY := host.LookupAccount(y)
+	return errX == nil && errY == nil && ax.UID == ay.UID
+}
+
+func ownershipError(a *answers.Answers, owner uint32, detail string) error {
+	user := nativeUser
+	if acct, err := host.LookupAccountID(host.ID(owner)); err == nil && owner != 0 && a.Mode == answers.ModeTMNative && !a.Native.ServiceUser {
+		user = acct.Name
+	}
+	return fmt.Errorf("%s, and tm only builds Traefik Manager as the regular user that owns %s and runs the service\n  %s", detail, a.Native.InstallDir, manualSteps(a, user))
 }
 
 func installOwner(dir string) (uint32, error) {
@@ -95,10 +136,10 @@ func (in *Installer) buildUser(ctx context.Context, a *answers.Answers) (string,
 	dir := a.Native.InstallDir
 	uid, err := installOwner(dir)
 	if err != nil {
-		return "", ownershipError(dir, err.Error())
+		return "", ownershipError(a, uid, err.Error())
 	}
 	if uid == 0 {
-		return "", ownershipError(dir, dir+" belongs to root")
+		return "", ownershipError(a, uid, dir+" belongs to root")
 	}
 	if a.Native.ServiceUser {
 		acct, err := host.LookupAccount(nativeUser)
@@ -106,7 +147,7 @@ func (in *Installer) buildUser(ctx context.Context, a *answers.Answers) (string,
 			return "", err
 		}
 		if acct.UID != uid {
-			return "", ownershipError(dir, fmt.Sprintf("%s does not belong to %s", dir, nativeUser))
+			return "", ownershipError(a, uid, fmt.Sprintf("%s does not belong to %s", dir, nativeUser))
 		}
 	}
 	name, found, err := unitUser(ctx)
@@ -116,16 +157,16 @@ func (in *Installer) buildUser(ctx context.Context, a *answers.Answers) (string,
 	if !found {
 		acct, err := host.LookupAccountID(host.ID(uid))
 		if err != nil {
-			return "", ownershipError(dir, err.Error())
+			return "", ownershipError(a, uid, err.Error())
 		}
 		return acct.Name, nil
 	}
 	acct, err := host.LookupAccount(name)
 	if err != nil {
-		return "", ownershipError(dir, err.Error())
+		return "", ownershipError(a, uid, err.Error())
 	}
 	if acct.UID != uid {
-		return "", ownershipError(dir, fmt.Sprintf("the service runs as %s but %s belongs to uid %d", acct.Name, dir, uid))
+		return "", ownershipError(a, uid, fmt.Sprintf("the service runs as %s but %s belongs to uid %d", acct.Name, dir, uid))
 	}
 	return acct.Name, nil
 }
@@ -151,20 +192,39 @@ func (in *Installer) installBuilder(ctx context.Context, a *answers.Answers) (st
 }
 
 func (in *Installer) runUser(ctx context.Context, a, prev *answers.Answers) (string, error) {
+	if a.Mode == answers.ModeFullNative {
+		return nativeUser, nil
+	}
 	if a.Mode != answers.ModeTMNative {
 		return host.CurrentUser(), nil
 	}
+	want := host.CurrentUser()
 	if a.Native.ServiceUser {
-		return nativeUser, nil
+		want = nativeUser
 	}
-	if prev == nil || prev.Native.ServiceUser {
-		return host.CurrentUser(), nil
+	if prev == nil {
+		return want, nil
 	}
 	name, found, err := unitUser(ctx)
-	if err != nil || found {
-		return name, err
+	if err != nil {
+		return "", err
 	}
-	return host.CurrentUser(), nil
+	if a.Native.ServiceUser != prev.Native.ServiceUser {
+		if isRootUser(want) {
+			return "", errInstallAsRoot
+		}
+		if !found || !sameUser(name, want) {
+			return "", fmt.Errorf("native.service_user cannot be changed while the service runs as another user\n  %s", manualSteps(a, want))
+		}
+		return want, nil
+	}
+	if !found {
+		return want, nil
+	}
+	if a.Native.ServiceUser && !sameUser(name, nativeUser) {
+		return "", fmt.Errorf("%s.service runs as %s instead of %s\n  %s", nativeUnit, name, nativeUser, manualSteps(a, nativeUser))
+	}
+	return name, nil
 }
 
 func isRootUser(name string) bool {
@@ -172,30 +232,53 @@ func isRootUser(name string) bool {
 	return err == nil && acct.IsRoot()
 }
 
-func ensureOwned(ctx context.Context, dir, user string) error {
-	acct, err := host.LookupAccount(user)
+func checkOwned(dir, user string) error {
+	dir = filepath.Clean(dir)
+	uid, err := ownerOf(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	if uid, err := ownerOf(dir); err == nil && uid == acct.UID && host.IsDir(dir) {
+	if acct, err := host.LookupAccount(user); err != nil || acct.UID != uid {
+		return fmt.Errorf("%s already exists and does not belong to %s: choose another directory or move it away, tm only uses a directory it created or one that already belongs to %s", dir, user, user)
+	}
+	return nil
+}
+
+func checkInstallPaths(a *answers.Answers, user string) error {
+	for _, dir := range append([]string{a.Native.InstallDir}, serviceDirs(a)...) {
+		dir = filepath.Clean(dir)
+		if err := checkOwned(dir, user); err != nil {
+			return err
+		}
+		if host.IsDir(dir) || !host.IsRoot() && host.CurrentUser() == user && !host.NeedsPrivilege(dir) {
+			continue
+		}
+		if err := checkNewDir(dir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func ensureOwned(ctx context.Context, dir, user string) error {
+	dir = filepath.Clean(dir)
+	if err := checkOwned(dir, user); err != nil {
+		return err
+	}
+	if host.IsDir(dir) {
 		return nil
+	}
+	acct, err := host.LookupAccount(user)
+	if err != nil {
+		return err
 	}
 	if !host.IsRoot() && host.CurrentUser() == acct.Name && !host.NeedsPrivilege(dir) {
 		return os.MkdirAll(dir, 0o755)
 	}
-	return ownPath(ctx, "ensure", filepath.Clean(dir), host.ID(acct.UID), host.ID(acct.GID))
-}
-
-func ownTree(ctx context.Context, path, user string, from ...uint32) error {
-	acct, err := host.LookupAccount(user)
-	if err != nil {
-		return err
-	}
-	args := []string{"tree", filepath.Clean(path), host.ID(acct.UID), host.ID(acct.GID)}
-	for _, uid := range from {
-		args = append(args, host.ID(uid))
-	}
-	return ownPath(ctx, args...)
+	return createOwned(ctx, dir, acct)
 }
 
 func checkInstallDir(dir string) (bool, error) {
@@ -269,23 +352,53 @@ func (in *Installer) runBuild(ctx context.Context, user, dir string, args ...str
 	return runCmd(buildCmd(ctx, user, dir, args...))
 }
 
-func (in *Installer) prepareData(ctx context.Context, a *answers.Answers, user string) error {
-	if err := ensureOwned(ctx, a.Native.DataDir, user); err != nil {
-		return err
+func serviceDirs(a *answers.Answers) []string {
+	switch a.Mode {
+	case answers.ModeFullNative:
+		return []string{answers.NativeTraefikConfigDir, answers.NativeTraefikStateDir, answers.NativeTraefikLogDir, a.Native.DataDir}
+	case answers.ModeTMNative:
+		return []string{a.Native.DataDir}
 	}
-	if err := in.runBuild(ctx, user, "/", "mkdir", "-p", filepath.Join(a.Native.DataDir, "backups")); err != nil {
-		return err
-	}
-	in.UI.OK("Data directories created at " + a.Native.DataDir)
 	return nil
 }
 
+func (in *Installer) serviceOwned(a *answers.Answers, path string) bool {
+	if in.serviceUser == "" {
+		return false
+	}
+	for _, dir := range serviceDirs(a) {
+		if within(dir, path) {
+			return true
+		}
+	}
+	return false
+}
+
+func (in *Installer) useServiceUser(user string) {
+	in.serviceUser = ""
+	if !isRootUser(user) {
+		in.serviceUser = user
+	}
+}
+
+func (in *Installer) mkdirAsService(path string) error {
+	return in.runBuild(context.Background(), in.serviceUser, "/", "mkdir", "-p", "--", path)
+}
+
+const writeScript = `umask 077; t=$(mktemp "$1.XXXXXX") || exit 1; cat > "$t" && chmod "$2" "$t" && mv -fT "$t" "$1" || { rm -f "$t"; exit 1; }`
+
+func (in *Installer) writeAsService(path, content string, mode os.FileMode) error {
+	cmd := buildCmd(context.Background(), in.serviceUser, "/", "sh", "-c", writeScript, "sh", path, fmt.Sprintf("%04o", mode.Perm()))
+	cmd.Stdin = strings.NewReader(content)
+	return runCmd(cmd)
+}
+
 func (in *Installer) prepareSignalDir(ctx context.Context, a *answers.Answers, user string) {
+	if a.Mode != answers.ModeTMNative || !a.Mounts.StaticConfig || a.Restart.Method != answers.RestartPoisonPill {
+		return
+	}
 	dir := filepath.Dir(a.Restart.SignalFile)
 	if within(a.Native.DataDir, dir) {
-		if err := in.runBuild(ctx, user, "/", "mkdir", "-p", dir); err != nil {
-			in.UI.Warn("signal directory: " + err.Error())
-		}
 		return
 	}
 	if err := ensureOwned(ctx, dir, user); err != nil {
@@ -294,205 +407,7 @@ func (in *Installer) prepareSignalDir(ctx context.Context, a *answers.Answers, u
 	}
 }
 
-func usesSignalDir(a *answers.Answers) bool {
-	switch a.Mode {
-	case answers.ModeFullNative:
-		return a.UsesRestart()
-	case answers.ModeTMNative:
-		return a.Mounts.StaticConfig && a.Restart.Method == answers.RestartPoisonPill
-	}
-	return false
-}
-
-func (in *Installer) checkSignalDir(a *answers.Answers, user string) {
-	dir := filepath.Dir(a.Restart.SignalFile)
-	acct, err := host.LookupAccount(user)
-	if err != nil {
-		return
-	}
-	if uid, err := ownerOf(dir); err == nil && uid != acct.UID {
-		in.UI.Warn(dir + " does not belong to " + user + ", so Traefik Manager may not be able to restart Traefik")
-	}
-}
-
 func within(base, path string) bool {
 	rel, err := filepath.Rel(base, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
-}
-
-var dataNames = map[string]bool{
-	"manager.yml": true, "notifications.yml": true, "agents.yml": true, "templates.yml": true, "dashboard.yml": true,
-	"cache": true, "geoip": true, "backups": true, "signals": true, "monitor.json": true, "notification_queue.json": true,
-	"crowdsec-decisions.json": true, "crowdsec-alerts.json": true,
-	".otp_key": true, ".secret_key": true, ".locks": true, ".monitor.lock": true, ".geoip.lock": true, ".rate_limits.json": true,
-}
-
-func ownData(name string) bool {
-	if dataNames[name] {
-		return true
-	}
-	for n := range dataNames {
-		if strings.HasPrefix(name, n+".") {
-			return true
-		}
-	}
-	return false
-}
-
-type handover struct {
-	user  string
-	from  []uint32
-	aside string
-}
-
-func (in *Installer) needsHandover(ctx context.Context, a, prev *answers.Answers) bool {
-	if a.Mode != answers.ModeTMNative {
-		return false
-	}
-	if a.Native.ServiceUser != prev.Native.ServiceUser {
-		return true
-	}
-	if !a.Native.ServiceUser {
-		return false
-	}
-	_, err := in.buildUser(ctx, a)
-	return err != nil
-}
-
-func (in *Installer) planHandover(ctx context.Context, a *answers.Answers, user string) (*handover, error) {
-	acct, err := host.LookupAccount(user)
-	if err != nil {
-		return nil, err
-	}
-	if acct.IsRoot() {
-		return nil, errInstallAsRoot
-	}
-	h := &handover{user: acct.Name, from: []uint32{0}}
-	for _, dir := range []string{a.Native.InstallDir, a.Native.DataDir} {
-		if err := trustedPath(filepath.Clean(dir)); err != nil {
-			return nil, fmt.Errorf("cannot hand the install over to %s: %w", acct.Name, err)
-		}
-	}
-	if within(a.Native.InstallDir, a.Native.DataDir) {
-		return nil, fmt.Errorf("cannot hand the install over to %s: the data directory is inside %s, move it out first", acct.Name, a.Native.InstallDir)
-	}
-	if name, found, err := unitUser(ctx); err != nil {
-		return nil, err
-	} else if found {
-		if prev, err := host.LookupAccount(name); err == nil && prev.UID != 0 {
-			h.from = append(h.from, prev.UID)
-		}
-	}
-	if uid, err := ownerOf(a.Native.DataDir); errors.Is(err, os.ErrNotExist) {
-		return h, nil
-	} else if err != nil {
-		return nil, err
-	} else if uid != acct.UID && !containsID(h.from, uid) {
-		return nil, fmt.Errorf("%s belongs to uid %d, which does not run the service", a.Native.DataDir, uid)
-	}
-	entries, err := os.ReadDir(a.Native.DataDir)
-	if err != nil {
-		return nil, err
-	}
-	var other []string
-	for _, e := range entries {
-		if !ownData(e.Name()) {
-			other = append(other, e.Name())
-		}
-	}
-	if len(other) == 0 {
-		return h, nil
-	}
-	return nil, fmt.Errorf("%s also holds %s, so tm does not change its owner: move those files away, then run this again", a.Native.DataDir, strings.Join(other, ", "))
-}
-
-func containsID(list []uint32, id uint32) bool {
-	for _, v := range list {
-		if v == id {
-			return true
-		}
-	}
-	return false
-}
-
-func (in *Installer) rebuildAs(ctx context.Context, a *answers.Answers, h *handover) error {
-	dir := filepath.Clean(a.Native.InstallDir)
-	if _, err := os.Lstat(dir); err == nil {
-		name := filepath.Base(dir) + ".old-" + time.Now().Format("20060102-150405")
-		if err := ownPath(ctx, "rename", dir, name); err != nil {
-			return err
-		}
-		h.aside = filepath.Join(filepath.Dir(dir), name)
-	}
-	if err := in.cloneOrPullNative(ctx, a, h.user); err != nil {
-		return err
-	}
-	return in.buildNativeVenv(ctx, dir, h.user)
-}
-
-func (in *Installer) undoRebuild(ctx context.Context, a *answers.Answers, h *handover) {
-	if h.aside == "" {
-		return
-	}
-	dir := filepath.Clean(a.Native.InstallDir)
-	if _, err := os.Lstat(dir); err == nil {
-		failed := filepath.Base(dir) + ".failed-" + time.Now().Format("20060102-150405")
-		if err := ownPath(ctx, "rename", dir, failed); err != nil {
-			in.UI.Warn("could not move " + dir + " away, the previous install is in " + h.aside + ": " + err.Error())
-			return
-		}
-		in.UI.Info("the unfinished install is in " + filepath.Join(filepath.Dir(dir), failed))
-	}
-	if err := ownPath(ctx, "rename", h.aside, filepath.Base(dir)); err != nil {
-		in.UI.Warn("could not put the previous install back from " + h.aside + ": " + err.Error())
-		return
-	}
-	in.UI.OK("previous install put back")
-}
-
-func (in *Installer) handOverData(ctx context.Context, a *answers.Answers, h *handover) error {
-	if _, err := os.Lstat(a.Native.DataDir); errors.Is(err, os.ErrNotExist) {
-		return in.prepareData(ctx, a, h.user)
-	}
-	return ownTree(ctx, a.Native.DataDir, h.user, h.from...)
-}
-
-func (in *Installer) finishHandover(ctx context.Context, a *answers.Answers, h *handover) error {
-	if err := in.checkUnitUser(ctx, h.user); err != nil {
-		return err
-	}
-	in.UI.Step("Moving the install to " + h.user)
-	if err := in.rebuildAs(ctx, a, h); err != nil {
-		return err
-	}
-	if err := systemctl(ctx, "stop", nativeUnit); err != nil {
-		return err
-	}
-	if err := in.handOverData(ctx, a, h); err != nil {
-		return err
-	}
-	in.UI.OK("install and data directories now belong to " + h.user)
-	in.UI.Info("make sure " + h.user + " can read and write the Traefik files this install uses")
-	if a.Native.ServiceUser && a.Mounts.StaticConfig && a.Restart.Method == answers.RestartSocket {
-		if err := addUserToGroup(ctx, nativeUser, "docker"); err != nil {
-			in.UI.Warn("could not add " + nativeUser + " to the docker group: " + err.Error())
-		}
-	}
-	return nil
-}
-
-func (in *Installer) checkUnitUser(ctx context.Context, want string) error {
-	acct, err := host.LookupAccount(want)
-	if err != nil {
-		return err
-	}
-	name, found, err := unitUser(ctx)
-	if err != nil {
-		return err
-	}
-	got, err := host.LookupAccount(name)
-	if !found || err != nil || got.UID != acct.UID {
-		return fmt.Errorf("%s.service runs as %s instead of %s: remove User= from its drop-in files (systemctl cat %s) and run this again", nativeUnit, name, want, nativeUnit)
-	}
-	return nil
 }

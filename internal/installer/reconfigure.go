@@ -3,6 +3,7 @@ package installer
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -43,15 +44,12 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 	if err != nil {
 		return err
 	}
-	var hand *handover
-	if in.needsHandover(ctx, a, &st.Answers) {
-		if a.Native.ServiceUser {
-			if err := in.ensureNativeUser(ctx); err != nil {
-				return err
+	in.useServiceUser(user)
+	if a.Mode == answers.ModeFullNative {
+		for _, dir := range serviceDirs(a) {
+			if err := checkOwned(dir, user); err != nil {
+				return fmt.Errorf("%w\n  %s", err, manualSteps(a, user))
 			}
-		}
-		if hand, err = in.planHandover(ctx, a, user); err != nil {
-			return err
 		}
 	}
 	out, err := render.Render(render.Input{Answers: a, User: user, Static: static})
@@ -104,29 +102,26 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 		}
 		overwrite[f.Path] = ok
 		if ok {
-			if err := backup(full); err != nil {
+			if err := in.backup(a, full); err != nil {
 				return err
 			}
 		} else {
 			in.UI.Warn("keeping " + f.Path + " as is; run tm reconfigure again to apply the change later")
 		}
 	}
-	var prevUnit []byte
-	if hand != nil {
-		if keep, asked := overwrite[render.NativeUnitPath]; asked && !keep {
-			return fmt.Errorf("the service user cannot change while %s is kept as is: run tm reconfigure again and let tm write it", render.NativeUnitPath)
-		}
-		if prevUnit, err = host.ReadFile(unitPathFor(nativeUnit)); err != nil {
+	if a.Mode == answers.ModeFullNative || a.Mode == answers.ModeTMNative && a.Native.ServiceUser {
+		if err := in.ensureNativeUser(ctx); err != nil {
 			return err
 		}
 	}
-	if hand == nil && usesSignalDir(a) {
-		owner := user
-		if a.Mode == answers.ModeFullNative {
-			owner = nativeUser
+	if a.Mode == answers.ModeFullNative {
+		for _, dir := range serviceDirs(a) {
+			if err := ensureOwned(ctx, dir, user); err != nil {
+				return err
+			}
 		}
-		in.prepareSignalDir(ctx, a, owner)
 	}
+	in.prepareSignalDir(ctx, a, user)
 	if err := in.installCrowdSecPackage(ctx, a); err != nil {
 		return err
 	}
@@ -142,7 +137,11 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 	st.Answers = *a
 	st.Answers.Secrets = nil
 	st.OwnedFiles = map[string]string{}
-	if err := in.writeOutput(a, out, st, overwrite); err != nil {
+	err = in.writeOutput(a, out, st, overwrite)
+	if st.Mode.IsSystemd() {
+		err = errors.Join(err, systemctl(ctx, "daemon-reload"))
+	}
+	if err != nil {
 		return err
 	}
 	for path, keep := range overwrite {
@@ -153,39 +152,14 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 			st.OwnedFiles[path] = h
 		}
 	}
-	if hand != nil {
-		if err := systemctl(ctx, "daemon-reload"); err != nil {
-			return err
-		}
-		if err := in.finishHandover(ctx, a, hand); err != nil {
-			in.undoHandover(ctx, a, hand, prevUnit)
-			return err
-		}
-	}
 	st.UpdatedAt = time.Now().UTC()
 	st.TMVersion = in.Version
 	st.Adopted = false
-	if hand == nil {
-		if err := st.Save(); err != nil {
-			return err
-		}
+	if err := st.Save(); err != nil {
+		return err
 	}
 	switch st.Mode {
 	case answers.ModeFullNative:
-		if !userExists(nativeUser) {
-			if err := addSystemUser(ctx, nativeUser); err != nil {
-				return err
-			}
-		}
-		if err := ownTraefikDirs(ctx); err != nil {
-			return err
-		}
-		if a.UsesRestart() {
-			in.checkSignalDir(a, nativeUser)
-		}
-		if err := host.Systemctl(ctx, "daemon-reload"); err != nil {
-			return err
-		}
 		if a.UsesRestart() {
 			if err := host.Systemctl(ctx, "enable", "--now", restartPathUnit); err != nil {
 				return err
@@ -205,17 +179,6 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 		}
 		in.UI.OK("traefik and traefik-manager restarted")
 	case answers.ModeTMNative:
-		if a.Native.ServiceUser && !userExists(nativeUser) {
-			if err := addSystemUser(ctx, nativeUser); err != nil {
-				return err
-			}
-		}
-		if a.Mounts.StaticConfig && a.Restart.Method == answers.RestartPoisonPill {
-			in.checkSignalDir(a, user)
-		}
-		if err := host.Systemctl(ctx, "daemon-reload"); err != nil {
-			return err
-		}
 		if a.Mounts.StaticConfig && a.Restart.TraefikSystemd {
 			if err := host.Systemctl(ctx, "enable", "--now", restartPathUnit); err != nil {
 				return err
@@ -232,9 +195,6 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 		}
 		in.UI.OK("traefik-manager restarted")
 	case answers.ModeAgentBinary:
-		if err := host.Systemctl(ctx, "daemon-reload"); err != nil {
-			return err
-		}
 		in.registerCrowdSecNative(ctx, a)
 		in.reloadCrowdSec(ctx, a)
 		if err := host.Systemctl(ctx, "restart", agentUnit); err != nil {
@@ -257,15 +217,6 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 	}
 	in.waitHealthy(ctx, st, 30*time.Second)
 	return st.Save()
-}
-
-func (in *Installer) undoHandover(ctx context.Context, a *answers.Answers, h *handover, unit []byte) {
-	in.undoRebuild(ctx, a, h)
-	if err := host.WriteFile(unitPathFor(nativeUnit), unit, 0o644); err != nil {
-		in.UI.Warn("could not restore " + unitPathFor(nativeUnit) + ": " + err.Error())
-	}
-	_ = systemctl(ctx, "daemon-reload")
-	_ = systemctl(ctx, "restart", nativeUnit)
 }
 
 func foreignServices(st *state.State, out *render.Output) ([]string, error) {
@@ -306,16 +257,30 @@ func foreignServices(st *state.State, out *render.Output) ([]string, error) {
 	return foreign, nil
 }
 
-func backup(path string) error {
+var serviceBackupDir = filepath.Join(filepath.Dir(render.NativeEnvPath), "backups")
+
+func (in *Installer) backup(a *answers.Answers, path string) error {
+	suffix := ".bak-" + time.Now().Format("20060102-150405")
+	if a.Mode == answers.ModeFullNative && in.serviceOwned(a, path) {
+		data, mode, err := host.ReadRegular(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := mkdirAll(serviceBackupDir, 0o700); err != nil {
+			return err
+		}
+		dest := filepath.Join(serviceBackupDir, filepath.Base(path)+suffix)
+		in.UI.Info("backup kept in " + dest)
+		return host.WriteFile(dest, data, mode)
+	}
 	data, err := host.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	dest := path + ".bak-" + time.Now().Format("20060102-150405")
-	if err := host.WriteFile(dest, data, 0o600); err != nil {
-		return err
-	}
-	return nil
+	return host.WriteFile(path+suffix, data, 0o600)
 }
 
 func mergeEnv(existing, rendered string) string {
