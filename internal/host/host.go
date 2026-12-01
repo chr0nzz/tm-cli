@@ -4,17 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 var (
 	lookPath = exec.LookPath
 	geteuid  = os.Geteuid
+	pipeWait = 5 * time.Second
 )
 
 func IsRoot() bool { return geteuid() == 0 }
@@ -49,6 +52,12 @@ func Privileged(ctx context.Context, name string, args ...string) *exec.Cmd {
 }
 
 func RunAs(ctx context.Context, user, name string, args ...string) *exec.Cmd {
+	cmd := runAs(ctx, user, name, args...)
+	cmd.WaitDelay = pipeWait
+	return cmd
+}
+
+func runAs(ctx context.Context, user, name string, args ...string) *exec.Cmd {
 	if user == "" {
 		return Command(ctx, name, args...)
 	}
@@ -113,7 +122,14 @@ func accountEnv(acct Account) []string {
 }
 
 func Run(cmd *exec.Cmd) error {
-	if cmd.Stdin == nil {
+	if cmd.WaitDelay > 0 {
+		if cmd.Stdout == nil {
+			cmd.Stdout = struct{ io.Writer }{os.Stdout}
+		}
+		if cmd.Stderr == nil {
+			cmd.Stderr = struct{ io.Writer }{os.Stderr}
+		}
+	} else if cmd.Stdin == nil {
 		cmd.Stdin = os.Stdin
 	}
 	if cmd.Stdout == nil {
@@ -122,7 +138,7 @@ func Run(cmd *exec.Cmd) error {
 	if cmd.Stderr == nil {
 		cmd.Stderr = os.Stderr
 	}
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return wrapErr(cmd, err, "")
 	}
 	return nil
@@ -131,7 +147,7 @@ func Run(cmd *exec.Cmd) error {
 func Output(cmd *exec.Cmd) (string, error) {
 	out, err := cmd.CombinedOutput()
 	s := strings.TrimSpace(string(out))
-	if err != nil {
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return s, wrapErr(cmd, err, s)
 	}
 	return s, nil
