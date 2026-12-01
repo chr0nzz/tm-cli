@@ -279,7 +279,10 @@ func (in *Installer) SwitchChannel(ctx context.Context, st *state.State, channel
 	if err := a.Validate(); err != nil {
 		return err
 	}
-	st.Answers.Channel = channel
+	if st.Mode.IsSystemd() {
+		in.channel = channel
+		return nil
+	}
 	if st.Mode.IsDocker() {
 		out, err := render.Render(render.Input{Answers: a, User: host.CurrentUser()})
 		if err != nil {
@@ -298,8 +301,16 @@ func (in *Installer) SwitchChannel(ctx context.Context, st *state.State, channel
 			st.OwnedFiles[f.Path] = state.Hash([]byte(f.Content))
 		}
 	}
-	in.UI.OK("switched to the " + channel + " channel")
+	in.channelSwitched(st, channel)
 	return nil
+}
+
+func (in *Installer) channelSwitched(st *state.State, channel string) {
+	st.Answers.Channel = channel
+	if err := st.Save(); err != nil {
+		in.UI.Warn("could not save tm state: " + err.Error())
+	}
+	in.UI.OK("switched to the " + channel + " channel")
 }
 
 func (in *Installer) Update(ctx context.Context, st *state.State) error {

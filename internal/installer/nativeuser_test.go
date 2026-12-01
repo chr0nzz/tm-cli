@@ -189,7 +189,7 @@ func TestUpdateNativeBuildsAsTheOwnerAndChangesNoOwnership(t *testing.T) {
 	n, a := newNativeHost(t, "alice", "alice")
 	heads := 0
 	outputCmd = func(*exec.Cmd) (string, error) { heads++; return strconv.Itoa(heads), nil }
-	if err := quiet().updateNative(context.Background(), a); err != nil {
+	if err := quiet().updateNative(context.Background(), state.New(a, "test", "")); err != nil {
 		t.Fatal(err)
 	}
 	if len(n.owned) != 0 {
@@ -217,7 +217,7 @@ func TestUpdateNativeBuildsAsTheOwnerAndChangesNoOwnership(t *testing.T) {
 func TestUpdateNativeRefusesWithoutRunningAnything(t *testing.T) {
 	for _, c := range [][2]string{{"root", "root"}, {"alice", "root"}, {"root", "alice"}} {
 		n, a := newNativeHost(t, c[0], c[1])
-		err := quiet().updateNative(context.Background(), a)
+		err := quiet().updateNative(context.Background(), state.New(a, "test", ""))
 		if err == nil || !stepsInOrder(err.Error()) {
 			t.Fatalf("%v: err = %v", c, err)
 		}

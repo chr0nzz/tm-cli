@@ -260,7 +260,7 @@ func (in *Installer) unmanaged(component string, opts UpdateOptions) error {
 func (in *Installer) updateApp(ctx context.Context, st *state.State) error {
 	switch st.Mode {
 	case answers.ModeFullNative, answers.ModeTMNative:
-		return in.updateNative(ctx, &st.Answers)
+		return in.updateNative(ctx, st)
 	case answers.ModeAgentBinary:
 		return in.updateAgentBinary(ctx)
 	}

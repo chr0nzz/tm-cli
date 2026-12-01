@@ -171,6 +171,7 @@ func TestUpdateRejectsUnknownComponentAndFlagMixes(t *testing.T) {
 		"unknown component":  {"update", "nginx"},
 		"cannot be combined": {"update", "traefik", "--pin", "v3", "--unpin"},
 		"apply to Traefik":   {"update", "crowdsec", "--pin", "v3"},
+		"applies to the app": {"update", "traefik", "--channel", "beta"},
 	}
 	for want, args := range cases {
 		_, err := run(t, args...)

@@ -286,6 +286,40 @@ func TestChannel(t *testing.T) {
 	}
 }
 
+func TestDumpKeepsTheChannel(t *testing.T) {
+	for _, mode := range Modes {
+		for _, channel := range []string{ChannelBeta, ChannelStable, ""} {
+			a := Defaults(mode)
+			a.Channel = channel
+			out, err := a.Dump()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "mode: " + string(mode) + "\n"
+			if channel == ChannelBeta {
+				want += "channel: beta\n"
+			} else if strings.Contains(string(out), "channel:") {
+				t.Errorf("%s: stable must not be written:\n%s", mode, out)
+			}
+			if !strings.HasPrefix(string(out), want) {
+				t.Errorf("%s: want %q first:\n%s", mode, want, out)
+			}
+			b, err := Parse(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (b.Channel == ChannelBeta) != (channel == ChannelBeta) {
+				t.Errorf("%s: %q loaded as %q", mode, channel, b.Channel)
+			}
+			if mode == ModeAgentBinary && channel == ChannelBeta {
+				if err := b.Validate(); err == nil || !strings.Contains(err.Error(), "no beta build") {
+					t.Errorf("a loaded agent binary on beta must be refused: %v", err)
+				}
+			}
+		}
+	}
+}
+
 func TestCrowdSecAlertLimit(t *testing.T) {
 	a := Defaults(ModeFull)
 	a.Domain = "example.com"

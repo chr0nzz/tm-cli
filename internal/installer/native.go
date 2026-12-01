@@ -115,7 +115,11 @@ func (in *Installer) buildNativeVenv(ctx context.Context, dir, builder string) e
 	return nil
 }
 
-func (in *Installer) updateNative(ctx context.Context, a *answers.Answers) error {
+func (in *Installer) updateNative(ctx context.Context, st *state.State) error {
+	a := st.Answers.Clone()
+	if in.channel != "" {
+		a.Channel = in.channel
+	}
 	dir := a.Native.InstallDir
 	in.UI.Step("Updating Traefik Manager in " + dir)
 	builder, err := in.buildUser(ctx, a)
@@ -129,9 +133,12 @@ func (in *Installer) updateNative(ctx context.Context, a *answers.Answers) error
 		{"git", "-C", dir, "checkout", branch},
 		{"git", "-C", dir, "pull"},
 	}
-	for _, step := range pull {
+	for i, step := range pull {
 		if err := in.runBuild(ctx, builder, dir, step...); err != nil {
 			return err
+		}
+		if i == 1 && a.Channel != st.Answers.Channel {
+			in.channelSwitched(st, a.Channel)
 		}
 	}
 	after := in.gitHead(ctx, builder, dir)

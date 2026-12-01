@@ -228,7 +228,7 @@ tm update --channel stable       # move it back
 | Linux service | tracks `main` | tracks `dev` |
 | Agent binary | releases only | not available, use the Docker agent |
 
-`tm` stores the channel, so a plain `tm update` keeps an install where it is, and `tm status` shows which channel it is on. Switching rewrites the image tag in `docker-compose.yml`, or checks out the other branch for a Linux service, then updates and restarts. Details and what to expect: [Beta](https://traefik-manager.xyzlab.dev/beta).
+`tm` stores the channel, so a plain `tm update` keeps an install where it is, and `tm status` shows which channel it is on. Switching rewrites the image tag in `docker-compose.yml`, or checks out the other branch for a Linux service, then updates and restarts. The channel is saved as soon as that is done, also when the update itself fails afterwards. `--channel` works with `tm update` and `tm update app`. Details and what to expect: [Beta](https://traefik-manager.xyzlab.dev/beta).
 
 ---
 

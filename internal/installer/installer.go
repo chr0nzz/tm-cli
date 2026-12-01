@@ -29,6 +29,7 @@ type Installer struct {
 	bouncer         render.BouncerPlan
 	staticBackup    string
 	serviceUser     string
+	channel         string
 }
 
 func New(u *ui.UI, version string) *Installer {

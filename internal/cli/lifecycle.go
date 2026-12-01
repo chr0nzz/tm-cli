@@ -75,6 +75,9 @@ package. A Traefik or CrowdSec that tm did not install is brought under tm with 
 			if channel != "" && opts.Check {
 				return errors.New("--channel cannot be combined with --check")
 			}
+			if channel != "" && opts.Component != installer.ComponentAll && opts.Component != installer.ComponentApp {
+				return errors.New("--channel applies to the app: run tm update --channel " + channel)
+			}
 			ctx, cancel := signalContext()
 			defer cancel()
 			u := ui.New()
