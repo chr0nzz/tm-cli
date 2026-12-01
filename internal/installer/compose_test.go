@@ -18,13 +18,13 @@ func TestStoredComposeCommandIsNeverRunAsGiven(t *testing.T) {
 	marker := filepath.Join(bin, "ran")
 	for name, body := range map[string]string{
 		"docker":  "#!/bin/sh\nexit 0\n",
-		"wrapper": "#!/bin/sh\ntouch " + marker + "\n",
+		"wrapper": "#!/bin/sh\n: > " + marker + "\n",
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv("PATH", bin)
 	a := answers.Defaults(answers.ModeTMDocker)
 	a.Dir = t.TempDir()
 	a.Finalize()
