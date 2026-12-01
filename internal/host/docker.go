@@ -125,6 +125,10 @@ func InstallDocker(ctx context.Context, log func(string)) error {
 	if err := Run(Privileged(ctx, "systemctl", "enable", "--now", "docker")); err != nil {
 		return err
 	}
+	if IsRoot() {
+		log("to use docker without sudo, add your user to the docker group: sudo usermod -aG docker <user>")
+		return nil
+	}
 	_ = AddUserToGroup(ctx, CurrentUser(), "docker")
 	return nil
 }

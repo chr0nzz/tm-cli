@@ -23,10 +23,14 @@ func (in *Installer) installFullNative(ctx context.Context, a *answers.Answers, 
 	st.TraefikVersion = version
 	in.TraefikVersion = version
 	in.UI.Step("Installing Traefik Manager")
-	if err := in.cloneOrPullNative(ctx, a); err != nil {
+	builder, err := in.installBuilder(ctx, a)
+	if err != nil {
 		return err
 	}
-	if err := in.buildNativeVenv(ctx, a.Native.InstallDir); err != nil {
+	if err := in.cloneOrPullNative(ctx, a, builder); err != nil {
+		return err
+	}
+	if err := in.buildNativeVenv(ctx, a.Native.InstallDir, builder); err != nil {
 		return err
 	}
 	if err := in.installCrowdSecPackage(ctx, a); err != nil {
@@ -37,9 +41,6 @@ func (in *Installer) installFullNative(ctx context.Context, a *answers.Answers, 
 	}
 	in.registerCrowdSecNative(ctx, a)
 	in.reloadCrowdSec(ctx, a)
-	if err := in.ensureNativeUser(ctx); err != nil {
-		return err
-	}
 	owned := []string{
 		a.Native.InstallDir,
 		a.Native.DataDir,

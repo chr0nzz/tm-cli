@@ -408,6 +408,9 @@ func TestRunAs(t *testing.T) {
 	if own.Args[0] == "sudo" {
 		t.Fatalf("running as the current user must not shell out to sudo: %v", own.Args)
 	}
+	if os.Geteuid() == 0 {
+		t.Skip("running as root")
+	}
 	other := RunAs(context.Background(), "traefik-manager", "git", "-C", "/opt/x", "pull")
 	want := []string{"sudo", "-u", "traefik-manager", "git", "-C", "/opt/x", "pull"}
 	if strings.Join(other.Args, " ") != strings.Join(want, " ") {

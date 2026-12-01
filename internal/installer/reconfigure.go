@@ -39,7 +39,12 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 	}
 	static := in.readBouncerStatic(a)
 	in.bouncer = render.Bouncer(a, static)
-	out, err := render.Render(render.Input{Answers: a, User: host.CurrentUser(), Static: static})
+	user := in.runUser(a, &st.Answers)
+	userChanged := a.Mode == answers.ModeTMNative && a.Native.ServiceUser != st.Answers.Native.ServiceUser
+	if userChanged && isRootUser(user) {
+		return errInstallAsRoot
+	}
+	out, err := render.Render(render.Input{Answers: a, User: user, Static: static})
 	if err != nil {
 		return err
 	}
@@ -169,6 +174,20 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 		if a.Native.ServiceUser && !host.UserExists(nativeUser) {
 			if err := host.AddSystemUser(ctx, nativeUser); err != nil {
 				return err
+			}
+		}
+		if userChanged {
+			for _, dir := range []string{a.Native.InstallDir, a.Native.DataDir} {
+				if err := chownTree(dir, user+":"); err != nil {
+					return err
+				}
+			}
+			in.UI.OK("install and data directories now belong to " + user)
+			in.UI.Info("make sure " + user + " can read and write the Traefik files this install uses")
+			if a.Native.ServiceUser && a.Mounts.StaticConfig && a.Restart.Method == answers.RestartSocket {
+				if err := host.AddUserToGroup(ctx, nativeUser, "docker"); err != nil {
+					in.UI.Warn("could not add " + nativeUser + " to the docker group: " + err.Error())
+				}
 			}
 		}
 		if a.Mounts.StaticConfig && a.Restart.Method == answers.RestartPoisonPill {

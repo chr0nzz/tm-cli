@@ -49,13 +49,17 @@ func (in *Installer) Install(ctx context.Context, a *answers.Answers, opts Optio
 	}
 	static := in.readBouncerStatic(a)
 	in.bouncer = render.Bouncer(a, static)
-	out, err := render.Render(render.Input{Answers: a, User: host.CurrentUser(), Static: static})
+	user := in.runUser(a, nil)
+	out, err := render.Render(render.Input{Answers: a, User: user, Static: static})
 	if err != nil {
 		return nil, err
 	}
 	if opts.DryRun {
 		in.staticBackup = ""
 		return nil, in.dryRun(a, out, opts.OutputDir)
+	}
+	if a.Mode == answers.ModeTMNative && !a.Native.ServiceUser && isRootUser(user) {
+		return nil, errInstallAsRoot
 	}
 	composeCmd := ""
 	if a.Mode.IsDocker() {
