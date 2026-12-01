@@ -75,6 +75,9 @@ func Resolve(dirFlag string) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(paths) == 0 {
+		paths = systemStates()
+	}
 	switch len(paths) {
 	case 0:
 		if st, _, err := AdoptSystemd(); err == nil {
@@ -97,6 +100,19 @@ func Resolve(dirFlag string) (*State, error) {
 		ae.Candidates = append(ae.Candidates, c)
 	}
 	return nil, ae
+}
+
+func systemStates() []string {
+	var paths []string
+	if present(nativeStatePath) {
+		paths = append(paths, nativeStatePath)
+	} else if exists(nativeUnitPath) {
+		return nil
+	}
+	if present(agentBinaryStatePath) {
+		paths = append(paths, agentBinaryStatePath)
+	}
+	return paths
 }
 
 func resolveDir(dir string) (*State, error) {

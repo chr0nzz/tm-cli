@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -122,6 +123,60 @@ func ReadRegular(path string) ([]byte, fs.FileMode, error) {
 	}
 	data, err := io.ReadAll(f)
 	return data, fi.Mode().Perm(), err
+}
+
+func CheckTrusted(path string, dir bool) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || dir && !fi.IsDir() || !dir && !fi.Mode().IsRegular() {
+		kind := "file"
+		if dir {
+			kind = "directory"
+		}
+		return fmt.Errorf("%s is not a regular %s", path, kind)
+	}
+	if st.Uid != 0 && int(st.Uid) != geteuid() {
+		owner := "uid " + ID(st.Uid)
+		if acct, err := LookupAccountID(ID(st.Uid)); err == nil {
+			owner = acct.Name
+		}
+		return fmt.Errorf("%s belongs to %s", path, owner)
+	}
+	perm := fi.Mode().Perm()
+	if perm&0o002 != 0 || perm&0o020 != 0 && (hasACL(path) || !privateGroup(ID(st.Uid), st.Gid)) {
+		return fmt.Errorf("%s can be changed by other users", path)
+	}
+	return nil
+}
+
+func hasACL(path string) bool {
+	n, err := syscall.Getxattr(path, "system.posix_acl_access", nil)
+	return n > 0 || err != nil && !errors.Is(err, syscall.ENODATA) && !errors.Is(err, syscall.ENOTSUP)
+}
+
+var getent = func(args ...string) string {
+	out, _ := exec.Command("getent", args...).Output()
+	return strings.TrimSpace(string(out))
+}
+
+func privateGroup(uid string, gid uint32) bool {
+	acct, err := LookupAccountID(uid)
+	if err != nil || acct.GID != gid {
+		return false
+	}
+	group := strings.Split(getent("group", ID(gid)), ":")
+	if len(group) != 4 || group[0] != acct.Name || group[3] != "" && group[3] != acct.Name {
+		return false
+	}
+	for _, line := range strings.Split(getent("passwd"), "\n") {
+		if f := strings.Split(line, ":"); len(f) > 3 && f[3] == ID(gid) && f[2] != uid {
+			return false
+		}
+	}
+	return true
 }
 
 func ID(n uint32) string { return strconv.FormatUint(uint64(n), 10) }

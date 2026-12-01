@@ -290,3 +290,128 @@ func TestResolveOwnStateBeatsNativeWithSameDir(t *testing.T) {
 		t.Fatalf("a state tm wrote into the dir itself must still win, got %s", st.Path)
 	}
 }
+
+func savedSystem(t *testing.T, mode answers.Mode, edit func(*State)) *State {
+	t.Helper()
+	a := answers.Defaults(mode)
+	a.Finalize()
+	st := New(a, "1.16.0", "")
+	if edit != nil {
+		edit(st)
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Unregister(st.Path); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func TestResolveReadsTheRecordedStateWithoutRegistry(t *testing.T) {
+	unitSandbox(t)
+	installUnit(t, "traefik-manager.service", nativeUnitPath)
+	t.Chdir(t.TempDir())
+	record := func(st *State) {
+		st.Answers.Native.Port = "5055"
+		st.Traefik = &NativeTraefik{Pin: "v3.8"}
+		st.Own("/etc/x", []byte("x"))
+	}
+	savedSystem(t, answers.ModeTMNative, record)
+	check := func(adopted bool) {
+		t.Helper()
+		st, err := Resolve("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Adopted != adopted || st.Answers.Native.Port != "5055" || st.Traefik == nil || st.Traefik.Pin != "v3.8" || st.OwnedFiles["/etc/x"] == "" {
+			t.Fatalf("adopted=%v port=%s traefik=%+v owned=%v", st.Adopted, st.Answers.Native.Port, st.Traefik, st.OwnedFiles)
+		}
+	}
+	check(false)
+	if err := os.Remove(nativeUnitPath); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	savedSystem(t, answers.ModeTMNative, func(st *State) {
+		record(st)
+		st.Adopted = true
+	})
+	check(true)
+}
+
+func TestResolveNeverAdoptsOverAStateItCannotUse(t *testing.T) {
+	unitSandbox(t)
+	installUnit(t, "traefik-manager.service", nativeUnitPath)
+	t.Chdir(t.TempDir())
+	savedSystem(t, answers.ModeTMNative, nil)
+	good, err := os.ReadFile(nativeStatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := func(name string) {
+		t.Helper()
+		if st, err := Resolve(""); err == nil || errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: must be refused, got state=%v err=%v", name, st != nil, err)
+		}
+	}
+	dir := filepath.Dir(nativeStatePath)
+	chmod := func(path string, mode os.FileMode) {
+		t.Helper()
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chmod(nativeStatePath, 0o646)
+	refused("writable by others")
+	chmod(nativeStatePath, 0o644)
+	chmod(dir, 0o757)
+	refused("directory writable by others")
+	chmod(dir, 0o755)
+	if os.Geteuid() != 0 {
+		chmod(nativeStatePath, 0)
+		refused("unreadable")
+		chmod(nativeStatePath, 0o644)
+	}
+	for name, data := range map[string]string{"invalid": "a: [", "empty": "", "other version": "version: 99\n"} {
+		writeTemp(t, dir, "tm-state.yml", data)
+		refused(name)
+	}
+	if err := os.Remove(nativeStatePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(writeTemp(t, t.TempDir(), "s.yml", string(good)), nativeStatePath); err != nil {
+		t.Fatal(err)
+	}
+	refused("link")
+	if err := errors.Join(os.Remove(nativeStatePath), os.Symlink("/nowhere", nativeStatePath)); err != nil {
+		t.Fatal(err)
+	}
+	refused("dangling link")
+}
+
+func TestResolveSystemStatesOfBothKinds(t *testing.T) {
+	unitSandbox(t)
+	testdata, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	agent := savedSystem(t, answers.ModeAgentBinary, nil)
+	st, err := Resolve("")
+	if err != nil || st.Path != agent.Path {
+		t.Fatalf("agent state: %+v %v", st, err)
+	}
+	t.Chdir(testdata)
+	installUnit(t, "traefik-manager.service", nativeUnitPath)
+	t.Chdir(t.TempDir())
+	st, err = Resolve("")
+	if err != nil || !st.Adopted || st.Mode != answers.ModeTMNative {
+		t.Fatalf("a native unit without state stays adopted: %+v %v", st, err)
+	}
+	savedSystem(t, answers.ModeTMNative, nil)
+	var amb *AmbiguousError
+	if _, err := Resolve(""); !errors.As(err, &amb) || len(amb.Candidates) != 2 {
+		t.Fatalf("both states must be listed, got %v", err)
+	}
+}

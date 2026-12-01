@@ -121,3 +121,70 @@ func TestReadRegular(t *testing.T) {
 		t.Error("a file with two names must be refused")
 	}
 }
+
+func TestCheckTrusted(t *testing.T) {
+	root, _ := withTree(t)
+	me := os.Geteuid()
+	file := filepath.Join(root, "f")
+	set := func(path string, mode os.FileMode) {
+		t.Helper()
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatal(err)
+	}
+	fi, _ := os.Stat(file)
+	gid := fi.Sys().(*syscall.Stat_t).Gid
+	bob := Account{Name: "bob", UID: uint32(me), GID: gid}
+	withAccounts(t, me, bob)
+	group, passwd := "bob:x:"+ID(gid)+":", "bob:x:"+ID(uint32(me))+":"+ID(gid)+"::/:"
+	orig := getent
+	getent = func(args ...string) string {
+		if args[0] == "group" {
+			return group
+		}
+		return passwd
+	}
+	defer func() { getent = orig }()
+	check := func(name, path string, dir, want bool) {
+		t.Helper()
+		if err := CheckTrusted(path, dir); (err == nil) != want {
+			t.Errorf("%s: %v", name, err)
+		} else if err != nil && !strings.Contains(err.Error(), path) {
+			t.Errorf("%s: the error must name the path: %v", name, err)
+		}
+	}
+	check("own file", file, false, true)
+	check("own directory", root, true, true)
+	check("root file", "/etc/passwd", false, true)
+	check("link", link, false, false)
+	check("directory as file", root, false, false)
+	check("file as directory", file, true, false)
+	set(file, 0o666)
+	check("world writable", file, false, false)
+	set(file, 0o664)
+	check("private group", file, false, true)
+	group += "bob"
+	check("private group listing the owner", file, false, true)
+	group += ",eve"
+	check("group with another member", file, false, false)
+	group = "staff:x:" + ID(gid) + ":"
+	check("shared group", file, false, false)
+	group = "bob:x:" + ID(gid) + ":"
+	passwd += "\neve:x:4242:" + ID(gid) + "::/:"
+	check("primary group of another user", file, false, false)
+	group = ""
+	check("unknown group", file, false, false)
+	set(file, 0o644)
+	withAccounts(t, me+1, bob)
+	if me != 0 {
+		check("another user", file, false, false)
+		check("another user's directory", root, true, false)
+	}
+}

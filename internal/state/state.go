@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -90,6 +91,11 @@ func New(a *answers.Answers, tmVersion, composeCmd string) *State {
 }
 
 func Load(path string) (*State, error) {
+	if (path == nativeStatePath || path == agentBinaryStatePath) && present(path) {
+		if err := checkTrusted(path, filepath.Dir(path)); err != nil {
+			return nil, err
+		}
+	}
 	if !exists(path) {
 		return nil, fmt.Errorf("%w: %s does not exist", ErrNotFound, path)
 	}
@@ -148,6 +154,20 @@ func (s *State) Save() error {
 		return fmt.Errorf("write %s: %w", s.Path, err)
 	}
 	return Register(s.Path)
+}
+
+func present(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil || !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR)
+}
+
+func checkTrusted(file string, dirs ...string) error {
+	for _, d := range dirs {
+		if err := host.CheckTrusted(d, true); err != nil {
+			return err
+		}
+	}
+	return host.CheckTrusted(file, false)
 }
 
 func fileMode(path string) os.FileMode {
