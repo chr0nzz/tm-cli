@@ -22,10 +22,7 @@ import (
 
 func (in *Installer) prepare(st *state.State) error {
 	if st.Mode.IsDocker() {
-		if st.ComposeCmd != "" && len(in.Compose) == 0 {
-			in.Compose = strings.Fields(st.ComposeCmd)
-		}
-		return in.ensureCompose()
+		return in.resolveCompose(st)
 	}
 	return nil
 }

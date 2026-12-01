@@ -206,6 +206,27 @@ func fetch(ctx context.Context, url string) ([]byte, error) {
 	return data, nil
 }
 
+func KnownComposeCommand(stored string) ([]string, bool) {
+	var cmd []string
+	sudo := false
+	switch strings.Join(strings.Fields(stored), " ") {
+	case "docker compose":
+		cmd = []string{"docker", "compose"}
+	case "docker-compose":
+		cmd = []string{"docker-compose"}
+	case "sudo docker compose":
+		cmd, sudo = []string{"docker", "compose"}, true
+	case "sudo docker-compose":
+		cmd, sudo = []string{"docker-compose"}, true
+	default:
+		return nil, false
+	}
+	if sudo && !IsRoot() {
+		cmd = append([]string{"sudo"}, cmd...)
+	}
+	return cmd, true
+}
+
 func ComposeCommand() ([]string, error) {
 	if !DockerInstalled() {
 		return nil, errors.New("docker compose is required")

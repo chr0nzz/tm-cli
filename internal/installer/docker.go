@@ -73,6 +73,23 @@ func (in *Installer) ensureCompose() error {
 	return nil
 }
 
+func (in *Installer) resolveCompose(st *state.State) error {
+	if len(in.Compose) > 0 || st.ComposeCmd == "" {
+		return in.ensureCompose()
+	}
+	if cmd, ok := host.KnownComposeCommand(st.ComposeCmd); ok {
+		in.Compose = cmd
+		return nil
+	}
+	if err := in.ensureCompose(); err != nil {
+		return err
+	}
+	detected := strings.Join(in.Compose, " ")
+	in.UI.Warn(fmt.Sprintf("compose_cmd %q in %s is not a compose command tm supports, using %s", st.ComposeCmd, st.Path, detected))
+	st.ComposeCmd = detected
+	return nil
+}
+
 func (in *Installer) registerCrowdSecMachine(ctx context.Context, id, password string) {
 	in.UI.Step("Registering CrowdSec machine for alerts")
 	for i := 0; i < 30; i++ {
