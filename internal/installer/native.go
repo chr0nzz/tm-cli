@@ -21,16 +21,14 @@ const (
 
 func (in *Installer) cloneOrPullNative(ctx context.Context, a *answers.Answers, builder string) error {
 	dir := a.Native.InstallDir
-	if err := host.MkdirAll(dir, 0o755); err != nil {
+	if err := ensureOwned(ctx, dir, builder); err != nil {
 		return err
 	}
-	if err := checkInstallDir(dir); err != nil {
+	checkout, err := checkInstallDir(dir)
+	if err != nil {
 		return err
 	}
-	if err := in.ownTree(dir, builder); err != nil {
-		return err
-	}
-	if host.Exists(filepath.Join(dir, ".git")) {
+	if checkout {
 		in.UI.Warn(dir + " already exists. Pulling latest changes.")
 		if err := in.runBuild(ctx, builder, dir, "git", "-C", dir, "pull"); err != nil {
 			return err
@@ -43,11 +41,11 @@ func (in *Installer) cloneOrPullNative(ctx context.Context, a *answers.Answers, 
 }
 
 func (in *Installer) ensureNativeUser(ctx context.Context) error {
-	if host.UserExists(nativeUser) {
+	if userExists(nativeUser) {
 		in.UI.OK("System user " + nativeUser + " already exists")
 		return nil
 	}
-	if err := host.AddSystemUser(ctx, nativeUser); err != nil {
+	if err := addSystemUser(ctx, nativeUser); err != nil {
 		return err
 	}
 	in.UI.OK("System user " + nativeUser + " created")
@@ -67,36 +65,18 @@ func (in *Installer) installNative(ctx context.Context, a *answers.Answers, out 
 	if err := in.buildNativeVenv(ctx, dir, builder); err != nil {
 		return err
 	}
-	if err := host.MkdirAll(filepath.Join(a.Native.DataDir, "backups"), 0o755); err != nil {
+	if err := in.prepareData(ctx, a, builder); err != nil {
 		return err
 	}
-	in.UI.OK("Data directories created at " + a.Native.DataDir)
 	if a.Mounts.StaticConfig && a.Restart.Method == answers.RestartPoisonPill {
-		signalDir := filepath.Dir(a.Restart.SignalFile)
-		if err := host.MkdirAll(signalDir, 0o755); err != nil {
-			return err
-		}
-		in.UI.OK("Signal directory created at " + signalDir)
+		in.prepareSignalDir(ctx, a, builder)
 	}
 	if err := in.installCrowdSecPackage(ctx, a); err != nil {
 		return err
 	}
-	if a.Native.ServiceUser {
-		if err := host.Chown(dir, nativeUser+":", true); err != nil {
-			return err
-		}
-		if err := host.Chown(a.Native.DataDir, nativeUser+":", true); err != nil {
-			return err
-		}
-		if a.Mounts.StaticConfig && a.Restart.Method == answers.RestartPoisonPill {
-			if err := host.Chown(filepath.Dir(a.Restart.SignalFile), nativeUser+":", true); err != nil {
-				return err
-			}
-		}
-		if a.Mounts.StaticConfig && a.Restart.Method == answers.RestartSocket {
-			if err := host.AddUserToGroup(ctx, nativeUser, "docker"); err != nil {
-				in.UI.Warn("could not add " + nativeUser + " to the docker group: " + err.Error())
-			}
+	if a.Native.ServiceUser && a.Mounts.StaticConfig && a.Restart.Method == answers.RestartSocket {
+		if err := addUserToGroup(ctx, nativeUser, "docker"); err != nil {
+			in.UI.Warn("could not add " + nativeUser + " to the docker group: " + err.Error())
 		}
 	}
 	if err := in.writeOutput(a, out, st, nil); err != nil {
@@ -140,11 +120,8 @@ func (in *Installer) buildNativeVenv(ctx context.Context, dir, builder string) e
 func (in *Installer) updateNative(ctx context.Context, a *answers.Answers) error {
 	dir := a.Native.InstallDir
 	in.UI.Step("Updating Traefik Manager in " + dir)
-	builder, err := in.buildUser(a)
+	builder, err := in.buildUser(ctx, a)
 	if err != nil {
-		return err
-	}
-	if err := in.ownTree(dir, builder); err != nil {
 		return err
 	}
 	branch := a.GitBranch()

@@ -44,12 +44,6 @@ func TestSudoFallbacks(t *testing.T) {
 	if err := Chmod("/etc/hostname", 0o644); err != nil {
 		t.Errorf("Chmod: %v", err)
 	}
-	if err := Chown("/opt/tm", "traefik-manager:", true); err != nil {
-		t.Errorf("Chown: %v", err)
-	}
-	if err := Chown("/opt/tm/file", "root:root", false); err != nil {
-		t.Errorf("Chown: %v", err)
-	}
 	if err := Systemctl(ctx, "daemon-reload"); err != nil {
 		t.Errorf("Systemctl: %v", err)
 	}
@@ -94,8 +88,6 @@ func TestSudoFallbacks(t *testing.T) {
 		"install -m 0600 -D <tmp> /proc/nope/tm/env",
 		"mkdir -p -m 0750 /proc/nope/data",
 		"chmod 0644 /etc/hostname",
-		"chown -R traefik-manager: /opt/tm",
-		"chown root:root /opt/tm/file",
 		"systemctl daemon-reload",
 		"systemctl status tma",
 		"journalctl -u traefik-manager --no-pager -n 50",

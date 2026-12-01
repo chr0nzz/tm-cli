@@ -21,7 +21,7 @@ func IsRoot() bool { return geteuid() == 0 }
 
 func CurrentUser() string {
 	uid := strconv.Itoa(geteuid())
-	if acct, err := LookupAccount(uid); err == nil {
+	if acct, err := LookupAccountID(uid); err == nil {
 		return acct.Name
 	}
 	return uid
@@ -54,7 +54,9 @@ func RunAs(ctx context.Context, user, name string, args ...string) *exec.Cmd {
 	}
 	acct, lookupErr := LookupAccount(user)
 	if lookupErr == nil && int(acct.UID) == geteuid() {
-		return Command(ctx, name, args...)
+		cmd := Command(ctx, name, args...)
+		ownSession(cmd, nil)
+		return cmd
 	}
 	if IsRoot() {
 		cmd := Command(ctx, name, args...)
@@ -76,18 +78,23 @@ func RunAs(ctx context.Context, user, name string, args ...string) *exec.Cmd {
 	} else if _, err := strconv.ParseUint(user, 10, 32); err == nil {
 		target = "#" + user
 	}
-	cmd := Command(ctx, "sudo", append([]string{"-u", target, name}, args...)...)
+	run := append([]string{name}, args...)
+	if HasCommand("setsid") {
+		run = append([]string{"setsid", "-w"}, run...)
+	}
+	cmd := Command(ctx, "sudo", append([]string{"-u", target}, run...)...)
 	cmd.Dir = "/"
 	return cmd
 }
 
 func switchAccount(cmd *exec.Cmd, acct Account) {
-	cmd.Dir = "/"
 	cmd.Env = accountEnv(acct)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setsid:     true,
-		Credential: &syscall.Credential{Uid: acct.UID, Gid: acct.GID, Groups: acct.Groups},
-	}
+	ownSession(cmd, &syscall.Credential{Uid: acct.UID, Gid: acct.GID, Groups: acct.Groups})
+}
+
+func ownSession(cmd *exec.Cmd, cred *syscall.Credential) {
+	cmd.Dir = "/"
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Credential: cred}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 }
 

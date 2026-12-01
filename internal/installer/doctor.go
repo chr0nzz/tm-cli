@@ -121,11 +121,11 @@ func (in *Installer) checks(st *state.State) []Check {
 			}, Advice: "tm update"},
 		)
 	}
-	if st.Mode == answers.ModeTMNative && !a.Native.ServiceUser {
+	if st.Mode == answers.ModeTMNative || st.Mode == answers.ModeFullNative {
 		checks = append(checks, Check{Name: "install belongs to a regular user", Soft: true, Run: func(ctx context.Context) (bool, string) {
-			user, err := in.buildUser(a)
+			user, err := in.buildUser(ctx, a)
 			if err != nil {
-				return false, a.Native.InstallDir + " and the service belong to root, so tm update cannot rebuild it"
+				return false, "tm update cannot rebuild it: " + err.Error()
 			}
 			return true, user
 		}, Advice: serviceUserSection})

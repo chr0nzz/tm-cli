@@ -412,7 +412,7 @@ func TestRunAs(t *testing.T) {
 		t.Skip("running as root")
 	}
 	other := RunAs(context.Background(), "traefik-manager", "git", "-C", "/opt/x", "pull")
-	want := []string{"sudo", "-u", "traefik-manager", "git", "-C", "/opt/x", "pull"}
+	want := []string{"sudo", "-u", "traefik-manager", "setsid", "-w", "git", "-C", "/opt/x", "pull"}
 	if strings.Join(other.Args, " ") != strings.Join(want, " ") {
 		t.Fatalf("args = %v, want %v", other.Args, want)
 	}

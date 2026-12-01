@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -12,7 +11,7 @@ import (
 
 func withAccounts(t *testing.T, euid int, accounts ...Account) {
 	t.Helper()
-	origUID, origLookup := geteuid, LookupAccount
+	origUID, origLookup, origID := geteuid, LookupAccount, LookupAccountID
 	geteuid = func() int { return euid }
 	LookupAccount = func(name string) (Account, error) {
 		for _, a := range accounts {
@@ -22,7 +21,15 @@ func withAccounts(t *testing.T, euid int, accounts ...Account) {
 		}
 		return Account{}, errors.New("unknown user " + name)
 	}
-	t.Cleanup(func() { geteuid, LookupAccount = origUID, origLookup })
+	LookupAccountID = func(uid string) (Account, error) {
+		for _, a := range accounts {
+			if strconv.Itoa(int(a.UID)) == uid {
+				return a, nil
+			}
+		}
+		return Account{}, errors.New("unknown id " + uid)
+	}
+	t.Cleanup(func() { geteuid, LookupAccount, LookupAccountID = origUID, origLookup, origID })
 }
 
 var (
@@ -97,7 +104,7 @@ func TestRunAsRootNeverFallsBackToTheCaller(t *testing.T) {
 		t.Fatal("the command must not run")
 	}
 	same := RunAs(context.Background(), "root", "git", "pull")
-	if same.SysProcAttr != nil || same.Args[0] != "git" {
+	if same.SysProcAttr.Credential != nil || same.Args[0] != "git" {
 		t.Fatalf("running as the same id needs no switch: %+v", same)
 	}
 }
@@ -108,13 +115,13 @@ func TestRunAsComparesIdsNotNames(t *testing.T) {
 	orig := lookPath
 	lookPath = func(name string) (string, error) { return "/usr/bin/" + name, nil }
 	defer func() { lookPath = orig }()
-	if got := strings.Join(RunAs(context.Background(), "traefik-manager", "git").Args, " "); got != "sudo -u traefik-manager git" {
+	if got := strings.Join(RunAs(context.Background(), "traefik-manager", "git").Args, " "); got != "sudo -u traefik-manager setsid -w git" {
 		t.Fatalf("args = %q", got)
 	}
 	if got := strings.Join(RunAs(context.Background(), "1000", "git").Args, " "); got != "git" {
 		t.Fatalf("args = %q", got)
 	}
-	if got := strings.Join(RunAs(context.Background(), "4242", "git").Args, " "); got != "sudo -u #4242 git" {
+	if got := strings.Join(RunAs(context.Background(), "4242", "git").Args, " "); got != "sudo -u #4242 setsid -w git" {
 		t.Fatalf("args = %q", got)
 	}
 }
@@ -135,13 +142,9 @@ func TestLookupAccountReadsTheRealUser(t *testing.T) {
 	}
 }
 
-func TestTreeOwnedBy(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "f"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	uid := uint32(os.Geteuid())
-	if !TreeOwnedBy(dir, uid) || TreeOwnedBy(dir, uid+1) || TreeOwnedBy(filepath.Join(dir, "missing"), uid) {
-		t.Fatal("TreeOwnedBy mismatch")
+func TestCurrentUserPrefersTheIdOverANumericName(t *testing.T) {
+	withAccounts(t, 1000, Account{Name: "1000", UID: 7, GID: 7}, aliceAccount)
+	if got := CurrentUser(); got != "alice" {
+		t.Fatalf("CurrentUser = %q, want alice", got)
 	}
 }

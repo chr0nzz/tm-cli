@@ -121,15 +121,6 @@ func Chmod(path string, mode os.FileMode) error {
 	return Run(Privileged(context.Background(), "chmod", octal(mode), path))
 }
 
-func Chown(path, owner string, recursive bool) error {
-	args := []string{}
-	if recursive {
-		args = append(args, "-R")
-	}
-	args = append(args, owner, path)
-	return Run(Privileged(context.Background(), "chown", args...))
-}
-
 func ReadFile(path string) ([]byte, error) {
 	data, err := os.ReadFile(path)
 	if err == nil || !errors.Is(err, fs.ErrPermission) || IsRoot() {

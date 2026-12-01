@@ -17,14 +17,8 @@ import (
 
 func (in *Installer) installDocker(ctx context.Context, a *answers.Answers, out *render.Output, st *state.State) error {
 	in.UI.Step("Creating directory structure at " + a.Dir)
-	privileged := !host.IsRoot() && host.NeedsPrivilege(a.Dir)
-	if err := in.writeOutput(a, out, st, nil); err != nil {
+	if err := in.writeOwned(ctx, a, out, st); err != nil {
 		return err
-	}
-	if privileged {
-		if err := host.Chown(a.Dir, host.CurrentUser()+":", true); err != nil {
-			return err
-		}
 	}
 	in.UI.Step("Pulling images")
 	if err := in.compose(ctx, a.Dir, "pull"); err != nil {
@@ -42,6 +36,23 @@ func (in *Installer) installDocker(ctx context.Context, a *answers.Answers, out 
 		in.TempPassword = in.fetchPasswordDocker(ctx)
 	}
 	return nil
+}
+
+func (in *Installer) writeOwned(ctx context.Context, a *answers.Answers, out *render.Output, st *state.State) error {
+	if host.IsRoot() || !host.NeedsPrivilege(a.Dir) {
+		return in.writeOutput(a, out, st, nil)
+	}
+	user := host.CurrentUser()
+	if !host.Exists(a.Dir) {
+		if err := ensureOwned(ctx, a.Dir, user); err != nil {
+			return err
+		}
+		return in.writeOutput(a, out, st, nil)
+	}
+	if err := in.writeOutput(a, out, st, nil); err != nil {
+		return err
+	}
+	return ownTree(ctx, a.Dir, user, 0)
 }
 
 func (in *Installer) composeCmd(ctx context.Context, dir string, args ...string) *exec.Cmd {

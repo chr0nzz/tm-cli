@@ -49,7 +49,10 @@ func (in *Installer) Install(ctx context.Context, a *answers.Answers, opts Optio
 	}
 	static := in.readBouncerStatic(a)
 	in.bouncer = render.Bouncer(a, static)
-	user := in.runUser(a, nil)
+	user, err := in.runUser(ctx, a, nil)
+	if err != nil {
+		return nil, err
+	}
 	out, err := render.Render(render.Input{Answers: a, User: user, Static: static})
 	if err != nil {
 		return nil, err

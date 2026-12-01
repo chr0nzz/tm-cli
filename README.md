@@ -170,7 +170,13 @@ tm install --dry-run --answers answers.yml --output ./out
 
 A Traefik binary update verifies the release checksum, keeps the old binary as `traefik.prev` with its owner and file capabilities, swaps the binary atomically and restarts the unit. If `/ping` does not answer within 30 seconds (or the unit is not active, when Traefik has no ping endpoint), the previous binary is restored.
 
-A `tm-native` update builds as the `traefik-manager` user, or as the owner of the install directory with `service_user: false`, never as root. When both the directory and the service belong to root, `tm update` stops: run `tm reconfigure --section user` and choose the dedicated system user first.
+A Linux service update builds as the user that owns the install directory and runs the service, never as root. When they differ, or belong to root, `tm update` stops: run `tm reconfigure --section user` and choose the dedicated system user. That rebuilds the install as that user and keeps the previous one next to it as `<install dir>.old-<date>`.
+
+| Path | Requirement |
+|---|---|
+| Install and data directory, when tm creates or hands them over | No symbolic links in the path, parent directories owned by root and not writable by others |
+| Existing install directory | Empty, or a checkout of the Traefik Manager repository |
+| Data directory, when it is handed over | Only Traefik Manager files. Move other files away first |
 
 A CrowdSec update upgrades only the `crowdsec` package (apt, dnf, yum, zypper), restarts it when the version changed and waits for `cscli lapi status`. On Arch, run `pacman -Syu` instead. A Docker image pinned to a tag in `docker-compose.yml` is pulled at that tag, and `tm update` says so.
 

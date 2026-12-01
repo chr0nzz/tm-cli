@@ -36,22 +36,22 @@ func (in *Installer) installFullNative(ctx context.Context, a *answers.Answers, 
 	if err := in.installCrowdSecPackage(ctx, a); err != nil {
 		return err
 	}
+	if err := in.prepareData(ctx, a, nativeUser); err != nil {
+		return err
+	}
+	if a.UsesRestart() {
+		in.prepareSignalDir(ctx, a, nativeUser)
+	}
+	if err := in.prepareLogDir(ctx); err != nil {
+		return err
+	}
 	if err := in.writeOutput(a, out, st, nil); err != nil {
 		return err
 	}
 	in.registerCrowdSecNative(ctx, a)
 	in.reloadCrowdSec(ctx, a)
-	owned := []string{
-		a.Native.InstallDir,
-		a.Native.DataDir,
-		answers.NativeTraefikConfigDir,
-		answers.NativeTraefikStateDir,
-		answers.NativeTraefikLogDir,
-	}
-	for _, dir := range owned {
-		if err := host.Chown(dir, nativeUser+":", true); err != nil {
-			return err
-		}
+	if err := ownTraefikDirs(ctx); err != nil {
+		return err
 	}
 	in.UI.OK("Directories owned by " + nativeUser)
 	if err := host.Systemctl(ctx, "daemon-reload"); err != nil {
@@ -72,6 +72,22 @@ func (in *Installer) installFullNative(ctx context.Context, a *answers.Answers, 
 	}
 	in.UI.OK("Traefik Manager service enabled and started")
 	in.TempPassword = in.fetchPasswordNative(ctx)
+	return nil
+}
+
+func (in *Installer) prepareLogDir(ctx context.Context) error {
+	if err := ensureOwned(ctx, answers.NativeTraefikLogDir, nativeUser); err != nil {
+		return err
+	}
+	return in.runBuild(ctx, nativeUser, "/", "touch", answers.DefaultAccessLogPath)
+}
+
+func ownTraefikDirs(ctx context.Context) error {
+	for _, dir := range []string{answers.NativeTraefikConfigDir, answers.NativeTraefikStateDir} {
+		if err := ownTree(ctx, dir, nativeUser, 0); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

@@ -235,16 +235,6 @@ func (u *unit) first(key string) string {
 	return ""
 }
 
-func UnitUser(files ...[]byte) string {
-	user := ""
-	for _, data := range files {
-		for _, v := range parseUnit(data).values["User"] {
-			user = v
-		}
-	}
-	return user
-}
-
 func parseUnit(data []byte) *unit {
 	u := &unit{values: map[string][]string{}}
 	var logical []string

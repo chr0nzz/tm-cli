@@ -39,10 +39,20 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 	}
 	static := in.readBouncerStatic(a)
 	in.bouncer = render.Bouncer(a, static)
-	user := in.runUser(a, &st.Answers)
-	userChanged := a.Mode == answers.ModeTMNative && a.Native.ServiceUser != st.Answers.Native.ServiceUser
-	if userChanged && isRootUser(user) {
-		return errInstallAsRoot
+	user, err := in.runUser(ctx, a, &st.Answers)
+	if err != nil {
+		return err
+	}
+	var hand *handover
+	if in.needsHandover(ctx, a, &st.Answers) {
+		if a.Native.ServiceUser {
+			if err := in.ensureNativeUser(ctx); err != nil {
+				return err
+			}
+		}
+		if hand, err = in.planHandover(ctx, a, user); err != nil {
+			return err
+		}
 	}
 	out, err := render.Render(render.Input{Answers: a, User: user, Static: static})
 	if err != nil {
@@ -101,6 +111,15 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 			in.UI.Warn("keeping " + f.Path + " as is; run tm reconfigure again to apply the change later")
 		}
 	}
+	var prevUnit []byte
+	if hand != nil {
+		if keep, asked := overwrite[render.NativeUnitPath]; asked && !keep {
+			return fmt.Errorf("the service user cannot change while %s is kept as is: run tm reconfigure again and let tm write it", render.NativeUnitPath)
+		}
+		if prevUnit, err = host.ReadFile(unitPathFor(nativeUnit)); err != nil {
+			return err
+		}
+	}
 	if err := in.installCrowdSecPackage(ctx, a); err != nil {
 		return err
 	}
@@ -127,27 +146,35 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 			st.OwnedFiles[path] = h
 		}
 	}
+	if hand != nil {
+		if err := systemctl(ctx, "daemon-reload"); err != nil {
+			return err
+		}
+		if err := in.finishHandover(ctx, a, hand); err != nil {
+			in.undoHandover(ctx, a, hand, prevUnit)
+			return err
+		}
+	}
 	st.UpdatedAt = time.Now().UTC()
 	st.TMVersion = in.Version
 	st.Adopted = false
-	if err := st.Save(); err != nil {
-		return err
+	if hand == nil {
+		if err := st.Save(); err != nil {
+			return err
+		}
 	}
 	switch st.Mode {
 	case answers.ModeFullNative:
-		if !host.UserExists(nativeUser) {
-			if err := host.AddSystemUser(ctx, nativeUser); err != nil {
+		if !userExists(nativeUser) {
+			if err := addSystemUser(ctx, nativeUser); err != nil {
 				return err
 			}
 		}
-		for _, dir := range []string{answers.NativeTraefikConfigDir, answers.NativeTraefikStateDir, answers.NativeTraefikLogDir} {
-			if err := host.Chown(dir, nativeUser+":", true); err != nil {
-				return err
-			}
+		if err := ownTraefikDirs(ctx); err != nil {
+			return err
 		}
 		if a.UsesRestart() {
-			_ = host.MkdirAll(filepath.Dir(a.Restart.SignalFile), 0o755)
-			_ = host.Chown(filepath.Dir(a.Restart.SignalFile), nativeUser+":", true)
+			in.prepareSignalDir(ctx, a, nativeUser)
 		}
 		if err := host.Systemctl(ctx, "daemon-reload"); err != nil {
 			return err
@@ -171,30 +198,13 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 		}
 		in.UI.OK("traefik and traefik-manager restarted")
 	case answers.ModeTMNative:
-		if a.Native.ServiceUser && !host.UserExists(nativeUser) {
-			if err := host.AddSystemUser(ctx, nativeUser); err != nil {
+		if a.Native.ServiceUser && !userExists(nativeUser) {
+			if err := addSystemUser(ctx, nativeUser); err != nil {
 				return err
 			}
 		}
-		if userChanged {
-			for _, dir := range []string{a.Native.InstallDir, a.Native.DataDir} {
-				if err := chownTree(dir, user+":"); err != nil {
-					return err
-				}
-			}
-			in.UI.OK("install and data directories now belong to " + user)
-			in.UI.Info("make sure " + user + " can read and write the Traefik files this install uses")
-			if a.Native.ServiceUser && a.Mounts.StaticConfig && a.Restart.Method == answers.RestartSocket {
-				if err := host.AddUserToGroup(ctx, nativeUser, "docker"); err != nil {
-					in.UI.Warn("could not add " + nativeUser + " to the docker group: " + err.Error())
-				}
-			}
-		}
 		if a.Mounts.StaticConfig && a.Restart.Method == answers.RestartPoisonPill {
-			_ = host.MkdirAll(filepath.Dir(a.Restart.SignalFile), 0o755)
-			if a.Native.ServiceUser {
-				_ = host.Chown(filepath.Dir(a.Restart.SignalFile), nativeUser+":", true)
-			}
+			in.prepareSignalDir(ctx, a, user)
 		}
 		if err := host.Systemctl(ctx, "daemon-reload"); err != nil {
 			return err
@@ -240,6 +250,15 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 	}
 	in.waitHealthy(ctx, st, 30*time.Second)
 	return st.Save()
+}
+
+func (in *Installer) undoHandover(ctx context.Context, a *answers.Answers, h *handover, unit []byte) {
+	in.undoRebuild(ctx, a, h)
+	if err := host.WriteFile(unitPathFor(nativeUnit), unit, 0o644); err != nil {
+		in.UI.Warn("could not restore " + unitPathFor(nativeUnit) + ": " + err.Error())
+	}
+	_ = systemctl(ctx, "daemon-reload")
+	_ = systemctl(ctx, "restart", nativeUnit)
 }
 
 func foreignServices(st *state.State, out *render.Output) ([]string, error) {

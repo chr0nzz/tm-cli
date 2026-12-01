@@ -2,13 +2,10 @@ package host
 
 import (
 	"fmt"
-	"io/fs"
 	"os/exec"
 	"os/user"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
 type Account struct {
@@ -21,7 +18,21 @@ type Account struct {
 
 func (a Account) IsRoot() bool { return a.UID == 0 }
 
-var LookupAccount = lookupAccount
+var (
+	LookupAccount   = lookupAccount
+	LookupAccountID = lookupAccountID
+)
+
+func lookupAccountID(uid string) (Account, error) {
+	u, err := user.LookupId(uid)
+	if err != nil {
+		u, err = getentUser(uid)
+	}
+	if err != nil || u.Uid != uid {
+		return Account{}, fmt.Errorf("unknown user id %q", uid)
+	}
+	return accountFor(u)
+}
 
 func lookupAccount(name string) (Account, error) {
 	if name == "" || strings.HasPrefix(name, "-") {
@@ -39,13 +50,17 @@ func lookupAccount(name string) (Account, error) {
 	if err != nil {
 		return Account{}, fmt.Errorf("unknown user %q", name)
 	}
+	return accountFor(u)
+}
+
+func accountFor(u *user.User) (Account, error) {
 	uid, err := strconv.ParseUint(u.Uid, 10, 32)
 	if err != nil {
-		return Account{}, fmt.Errorf("user %q has no numeric id", name)
+		return Account{}, fmt.Errorf("user %q has no numeric id", u.Username)
 	}
 	gid, err := strconv.ParseUint(u.Gid, 10, 32)
 	if err != nil {
-		return Account{}, fmt.Errorf("user %q has no numeric group", name)
+		return Account{}, fmt.Errorf("user %q has no numeric group", u.Username)
 	}
 	acct := Account{Name: u.Username, Home: u.HomeDir, UID: uint32(uid), GID: uint32(gid)}
 	if acct.Home == "" {
@@ -83,21 +98,4 @@ func accountGroups(u *user.User, primary uint32) []uint32 {
 		groups = append(groups, uint32(gid))
 	}
 	return groups
-}
-
-func TreeOwnedBy(root string, uid uint32) bool {
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		fi, err := d.Info()
-		if err != nil {
-			return err
-		}
-		if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Uid != uid {
-			return fs.ErrPermission
-		}
-		return nil
-	})
-	return err == nil
 }
