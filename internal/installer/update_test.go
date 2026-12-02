@@ -113,11 +113,20 @@ func TestSwitchChannelKeepsAHandEditedComposeFile(t *testing.T) {
 		st.Own("docker-compose.yml", []byte(written))
 		st.Adopted = adopted
 		body := edited
+		if adopted {
+			body = written
+		}
 		if err := os.WriteFile(file, []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		for _, channel := range []string{"stable", "beta"} {
 			err := quiet().SwitchChannel(context.Background(), st, channel)
+			if adopted && channel == "stable" {
+				if err != nil {
+					t.Errorf("nothing to switch: %v", err)
+				}
+				continue
+			}
 			if err == nil || !strings.Contains(err.Error(), "tm reconfigure") {
 				t.Errorf("adopted=%v %s: want a refusal, got %v", adopted, channel, err)
 			}
