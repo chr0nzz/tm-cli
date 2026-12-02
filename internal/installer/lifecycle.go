@@ -286,6 +286,9 @@ func (in *Installer) SwitchChannel(ctx context.Context, st *state.State, channel
 		return nil
 	}
 	if st.Mode.IsDocker() {
+		if err := composeUnchanged(st, a); err != nil {
+			return err
+		}
 		out, err := render.Render(render.Input{Answers: a, User: host.CurrentUser()})
 		if err != nil {
 			return err
@@ -305,6 +308,28 @@ func (in *Installer) SwitchChannel(ctx context.Context, st *state.State, channel
 	}
 	in.channelSwitched(st, channel)
 	return nil
+}
+
+func composeUnchanged(st *state.State, a *answers.Answers) error {
+	file := filepath.Join(st.Dir, "docker-compose.yml")
+	why := ""
+	if st.Adopted {
+		why = "was not written by tm"
+	} else {
+		modified, err := st.Modified()
+		if err != nil {
+			return err
+		}
+		for _, m := range modified {
+			if st.AbsPath(m) == file {
+				why = "was changed since tm wrote it"
+			}
+		}
+	}
+	if why == "" {
+		return nil
+	}
+	return fmt.Errorf("%s %s, so tm does not rewrite it to switch channel: set the %s image tag to %s by hand, or run tm reconfigure first", file, why, appName(st), a.ImageTag())
 }
 
 func (in *Installer) onOtherChannel(st *state.State, channel string) bool {

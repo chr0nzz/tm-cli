@@ -81,19 +81,49 @@ func TestSwitchChannelFollowsTheComposeFile(t *testing.T) {
 	a := dockerAnswers(t)
 	st := savedState(t, a)
 	file := filepath.Join(a.Dir, "docker-compose.yml")
-	for image, want := range map[string]string{
-		"ghcr.io/chr0nzz/traefik-manager:beta":    "traefik-manager:latest",
-		"ghcr.io/chr0nzz/traefik-manager:v1.15.9": "traefik-manager:v1.15.9",
+	for _, c := range [][3]string{
+		{"ghcr.io/chr0nzz/traefik-manager:beta", "stable", "traefik-manager:latest"},
+		{"ghcr.io/chr0nzz/traefik-manager:latest", "beta", "traefik-manager:beta"},
+		{"ghcr.io/chr0nzz/traefik-manager:v1.15.9", "stable", "traefik-manager:v1.15.9"},
 	} {
-		if err := os.WriteFile(file, []byte("services:\n  traefik-manager:\n    image: "+image+"\n"), 0o644); err != nil {
+		image, channel, want := c[0], c[1], c[2]
+		st.Answers.Channel = channel
+		body := []byte("services:\n  traefik-manager:\n    image: " + image + "\n")
+		if err := os.WriteFile(file, body, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := quiet().SwitchChannel(context.Background(), st, "stable"); err != nil {
+		st.Own("docker-compose.yml", body)
+		if err := quiet().SwitchChannel(context.Background(), st, channel); err != nil {
 			t.Fatal(err)
 		}
 		data, err := os.ReadFile(file)
 		if err != nil || !strings.Contains(string(data), want) {
 			t.Errorf("%s: want %s in:\n%s", image, want, data)
+		}
+	}
+}
+
+func TestSwitchChannelKeepsAHandEditedComposeFile(t *testing.T) {
+	for _, adopted := range []bool{false, true} {
+		a := dockerAnswers(t)
+		st := savedState(t, a)
+		file := filepath.Join(a.Dir, "docker-compose.yml")
+		written := "services:\n  traefik-manager:\n    image: ghcr.io/chr0nzz/traefik-manager:latest\n"
+		edited := "services:\n  traefik-manager:\n    image: ghcr.io/chr0nzz/traefik-manager:beta\n    volumes:\n      - /srv/mine:/data\n  mine:\n    image: alpine\n"
+		st.Own("docker-compose.yml", []byte(written))
+		st.Adopted = adopted
+		body := edited
+		if err := os.WriteFile(file, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, channel := range []string{"stable", "beta"} {
+			err := quiet().SwitchChannel(context.Background(), st, channel)
+			if err == nil || !strings.Contains(err.Error(), "tm reconfigure") {
+				t.Errorf("adopted=%v %s: want a refusal, got %v", adopted, channel, err)
+			}
+			if data, _ := os.ReadFile(file); string(data) != body {
+				t.Fatalf("adopted=%v %s: the file changed:\n%s", adopted, channel, data)
+			}
 		}
 	}
 }
@@ -114,8 +144,9 @@ func TestNativeUpdateFinishesAFailedBuild(t *testing.T) {
 			return errors.New("stop here")
 		}
 		st := savedState(t, a)
-		if _, err := quiet().updateNative(context.Background(), st); err == nil {
-			t.Fatalf("%s: expected an error", fail)
+		step := map[string]string{"checkout": "git checkout", "git -C": "git pull", "pip": "install python dependencies", "setup-assets": "build assets", "restart": "stop here"}[fail]
+		if _, err := quiet().updateNative(context.Background(), st); err == nil || !strings.Contains(err.Error(), step) {
+			t.Fatalf("%s: want an error naming %q, got %v", fail, step, err)
 		}
 		st = reload(t, st)
 		n.ran, n.onRun = nil, nil
