@@ -686,7 +686,12 @@ func TestDockerNeverTakesAnExistingDirectory(t *testing.T) {
 		t.Skip("running as root")
 	}
 	n, _ := newNativeHost(t, "", "")
-	if err := prepareDockerDir(context.Background(), "/opt"); err == nil || len(n.owned) != 0 {
+	dir := filepath.Join(t.TempDir(), "taken")
+	if err := os.Mkdir(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	if err := prepareDockerDir(context.Background(), dir); err == nil || len(n.owned) != 0 {
 		t.Fatalf("%v %v", err, n.owned)
 	}
 }
