@@ -67,7 +67,7 @@ Commands find the install from `--dir` or `TM_DIR`, then the current directory, 
 |---|---|
 | `--dir`, `TM_DIR` | Always. Check the directory first when it belongs to another user |
 | Current directory | The directory, `.tm`, `.tm/state.yml` and `docker-compose.yml` belong to you or root, are not symbolic links, and only their owner can change them. Group write is accepted for the owner's private group. Otherwise `tm` stops and asks for `--dir` |
-| `~/.config/tm/installs.yml`, `TM_REGISTRY` | The file belongs to you or root and only its owner can change it |
+| `~/.config/tm/installs.yml`, `TM_REGISTRY` | The file belongs to you or root and only its owner can change it. Otherwise `tm` stops and asks for `--dir` |
 | `/etc/traefik-manager/tm-state.yml`, `/etc/traefik-manager-agent/tm-state.yml` | Your list of installs is empty. The same rules apply |
 
 `sudo tm` in a directory that belongs to your user needs `--dir`: `sudo tm update --dir ~/traefik-stack`. A `.tm/state.yml` is only used for the directory it is in: after moving an install, change `dir` in that file.
@@ -242,6 +242,7 @@ Installs made by the old `setup.sh` are adopted automatically:
 |---|---|
 | Docker modes | Any `tm` command run in the install directory (see [Commands](#commands)), or with `--dir` |
 | Linux service, agent binary | Any `tm` command when no other install and no `tm-state.yml` is found, or `tm install` with the same mode, which then offers update or reconfigure |
+| Docker modes, on a host with a Linux service or agent binary | Not adopted while its `tm-state.yml` cannot be used: fix or move that file first. When the service runs from the same directory, tm uses that install instead, from its `tm-state.yml` or, when there is none, from the systemd unit |
 
 Secrets stay in the compose file or unit until the first `tm reconfigure`, which moves them to `.env` (or `/etc/traefik-manager-agent/env` for the binary agent).
 
