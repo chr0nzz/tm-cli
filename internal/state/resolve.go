@@ -56,14 +56,18 @@ func Resolve(dirFlag string) (*State, error) {
 		if !exists(abs) {
 			return nil, fmt.Errorf("%w: %s does not exist", ErrNotFound, abs)
 		}
-		st, err := resolveDir(abs)
+		st, err := resolveDir(abs, false)
 		if errors.Is(err, errNothingHere) {
 			return nil, fmt.Errorf("%w in %s: expected .tm/state.yml or a docker-compose.yml with traefik-manager or traefik-manager-agent", ErrNotFound, abs)
 		}
 		return st, err
 	}
-	if cwd, err := os.Getwd(); err == nil {
-		st, err := resolveDir(cwd)
+	cwd, err := os.Getwd()
+	if err == nil {
+		cwd, err = filepath.EvalSymlinks(cwd)
+	}
+	if err == nil {
+		st, err := resolveDir(cwd, true)
 		if err == nil {
 			return st, nil
 		}
@@ -74,6 +78,9 @@ func Resolve(dirFlag string) (*State, error) {
 	paths, err := Registry()
 	if err != nil {
 		return nil, err
+	}
+	if len(paths) == 0 {
+		paths = systemStates()
 	}
 	switch len(paths) {
 	case 0:
@@ -99,10 +106,40 @@ func Resolve(dirFlag string) (*State, error) {
 	return nil, ae
 }
 
-func resolveDir(dir string) (*State, error) {
-	p := filepath.Join(dir, ".tm", "state.yml")
+func systemStates() []string {
+	var paths []string
+	if present(nativeStatePath) {
+		paths = append(paths, nativeStatePath)
+	} else if exists(nativeUnitPath) {
+		return nil
+	}
+	if present(agentBinaryStatePath) {
+		paths = append(paths, agentBinaryStatePath)
+	}
+	return paths
+}
+
+func usable(dir, name string, current bool) (bool, error) {
+	if !current {
+		return exists(filepath.Join(dir, name)), nil
+	}
+	file := filepath.Join(dir, name)
+	if _, err := os.Lstat(file); err != nil {
+		return false, nil
+	}
+	if err := checkTrusted(file, dedup([]string{dir, filepath.Dir(file)})...); err != nil {
+		return false, fmt.Errorf("%w, so tm does not use the install in the current directory: check it and pass --dir %s, or run tm in another directory", err, dir)
+	}
+	return true, nil
+}
+
+func resolveDir(dir string, current bool) (*State, error) {
+	name := filepath.Join(".tm", "state.yml")
+	p := filepath.Join(dir, name)
 	var local *State
-	if exists(p) {
+	if found, err := usable(dir, name, current); err != nil {
+		return nil, err
+	} else if found {
 		st, err := Load(p)
 		if err != nil || !st.Adopted {
 			return st, err
@@ -115,16 +152,41 @@ func resolveDir(dir string) (*State, error) {
 	if local != nil {
 		return local, nil
 	}
-	if exists(filepath.Join(dir, composeFileName)) {
+	if found, err := usable(dir, composeFileName, current); err != nil {
+		return nil, err
+	} else if found {
 		st, _, err := Adopt(dir)
 		if err == nil {
-			return st, nil
+			return notSystem(dir, st)
 		}
 		if !errors.Is(err, ErrNotAdoptable) {
 			return nil, err
 		}
 	}
 	return nil, errNothingHere
+}
+
+func notSystem(dir string, st *State) (*State, error) {
+	for _, p := range []string{nativeStatePath, agentBinaryStatePath} {
+		if !present(p) {
+			continue
+		}
+		if _, err := Load(p); err != nil {
+			return nil, fmt.Errorf("%w, so tm does not adopt the compose file in %s: fix or move that state file first", err, dir)
+		}
+	}
+	unit, _, err := AdoptSystemd()
+	if errors.Is(err, ErrNotFound) || err == nil && (unit.Dir == "" || !sameDir(unit.Dir, dir)) {
+		return st, nil
+	}
+	if err == nil && present(unit.Path) {
+		st, err := Load(unit.Path)
+		if err == nil && st.Dir != "" && !sameDir(st.Dir, dir) {
+			return nil, fmt.Errorf("%s records an install in %s, but the service runs from %s: fix one of them first", unit.Path, st.Dir, dir)
+		}
+		return st, err
+	}
+	return unit, err
 }
 
 func installForDir(dir, skip string) *State {
@@ -152,5 +214,10 @@ func sameDir(a, b string) bool {
 	}
 	ra, errA := filepath.EvalSymlinks(a)
 	rb, errB := filepath.EvalSymlinks(b)
-	return errA == nil && errB == nil && ra == rb
+	if errA == nil && errB == nil && ra == rb {
+		return true
+	}
+	fa, errA := os.Stat(a)
+	fb, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(fa, fb)
 }

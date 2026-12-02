@@ -3,6 +3,7 @@ package installer
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,7 +40,19 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 	}
 	static := in.readBouncerStatic(a)
 	in.bouncer = render.Bouncer(a, static)
-	out, err := render.Render(render.Input{Answers: a, User: host.CurrentUser(), Static: static})
+	user, err := in.runUser(ctx, a, &st.Answers)
+	if err != nil {
+		return err
+	}
+	in.useServiceUser(user)
+	if a.Mode == answers.ModeFullNative {
+		for _, dir := range serviceDirs(a) {
+			if err := checkOwned(dir, user); err != nil {
+				return fmt.Errorf("%w\n  %s", err, manualSteps(a, user))
+			}
+		}
+	}
+	out, err := render.Render(render.Input{Answers: a, User: user, Static: static})
 	if err != nil {
 		return err
 	}
@@ -89,7 +102,7 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 		}
 		overwrite[f.Path] = ok
 		if ok {
-			if err := backup(full); err != nil {
+			if err := in.backup(a, full); err != nil {
 				return err
 			}
 		} else {
@@ -101,6 +114,19 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 			return err
 		}
 	}
+	if a.Mode == answers.ModeFullNative || a.Mode == answers.ModeTMNative && a.Native.ServiceUser {
+		if err := in.ensureNativeUser(ctx); err != nil {
+			return err
+		}
+	}
+	if a.Mode == answers.ModeFullNative {
+		for _, dir := range serviceDirs(a) {
+			if err := ensureOwned(ctx, dir, user); err != nil {
+				return err
+			}
+		}
+	}
+	in.prepareSignalDir(ctx, a, user)
 	if err := in.installCrowdSecPackage(ctx, a); err != nil {
 		return err
 	}
@@ -116,7 +142,11 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 	st.Answers = *a
 	st.Answers.Secrets = nil
 	st.OwnedFiles = map[string]string{}
-	if err := in.writeOutput(a, out, st, overwrite); err != nil {
+	err = in.writeOutput(a, out, st, overwrite)
+	if st.Mode.IsSystemd() {
+		err = errors.Join(err, systemctl(ctx, "daemon-reload"))
+	}
+	if err != nil {
 		return err
 	}
 	for path, keep := range overwrite {
@@ -135,23 +165,6 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 	}
 	switch st.Mode {
 	case answers.ModeFullNative:
-		if !host.UserExists(nativeUser) {
-			if err := host.AddSystemUser(ctx, nativeUser); err != nil {
-				return err
-			}
-		}
-		for _, dir := range []string{answers.NativeTraefikConfigDir, answers.NativeTraefikStateDir, answers.NativeTraefikLogDir} {
-			if err := host.Chown(dir, nativeUser+":", true); err != nil {
-				return err
-			}
-		}
-		if a.UsesRestart() {
-			_ = host.MkdirAll(filepath.Dir(a.Restart.SignalFile), 0o755)
-			_ = host.Chown(filepath.Dir(a.Restart.SignalFile), nativeUser+":", true)
-		}
-		if err := host.Systemctl(ctx, "daemon-reload"); err != nil {
-			return err
-		}
 		if a.UsesRestart() {
 			if err := host.Systemctl(ctx, "enable", "--now", restartPathUnit); err != nil {
 				return err
@@ -171,20 +184,6 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 		}
 		in.UI.OK("traefik and traefik-manager restarted")
 	case answers.ModeTMNative:
-		if a.Native.ServiceUser && !host.UserExists(nativeUser) {
-			if err := host.AddSystemUser(ctx, nativeUser); err != nil {
-				return err
-			}
-		}
-		if a.Mounts.StaticConfig && a.Restart.Method == answers.RestartPoisonPill {
-			_ = host.MkdirAll(filepath.Dir(a.Restart.SignalFile), 0o755)
-			if a.Native.ServiceUser {
-				_ = host.Chown(filepath.Dir(a.Restart.SignalFile), nativeUser+":", true)
-			}
-		}
-		if err := host.Systemctl(ctx, "daemon-reload"); err != nil {
-			return err
-		}
 		if a.Mounts.StaticConfig && a.Restart.TraefikSystemd {
 			if err := host.Systemctl(ctx, "enable", "--now", restartPathUnit); err != nil {
 				return err
@@ -201,9 +200,6 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 		}
 		in.UI.OK("traefik-manager restarted")
 	case answers.ModeAgentBinary:
-		if err := host.Systemctl(ctx, "daemon-reload"); err != nil {
-			return err
-		}
 		in.registerCrowdSecNative(ctx, a)
 		in.reloadCrowdSec(ctx, a)
 		if err := host.Systemctl(ctx, "restart", agentUnit); err != nil {
@@ -266,16 +262,30 @@ func foreignServices(st *state.State, out *render.Output) ([]string, error) {
 	return foreign, nil
 }
 
-func backup(path string) error {
+var serviceBackupDir = filepath.Join(filepath.Dir(render.NativeEnvPath), "backups")
+
+func (in *Installer) backup(a *answers.Answers, path string) error {
+	suffix := ".bak-" + time.Now().Format("20060102-150405")
+	if a.Mode == answers.ModeFullNative && in.serviceOwned(a, path) {
+		data, mode, err := host.ReadRegular(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := mkdirAll(serviceBackupDir, 0o700); err != nil {
+			return err
+		}
+		dest := filepath.Join(serviceBackupDir, filepath.Base(path)+suffix)
+		in.UI.Info("backup kept in " + dest)
+		return host.WriteFile(dest, data, mode)
+	}
 	data, err := host.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	dest := path + ".bak-" + time.Now().Format("20060102-150405")
-	if err := host.WriteFile(dest, data, 0o600); err != nil {
-		return err
-	}
-	return nil
+	return host.WriteFile(path+suffix, data, 0o600)
 }
 
 func mergeEnv(existing, rendered string) string {

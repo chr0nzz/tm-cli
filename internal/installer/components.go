@@ -200,8 +200,11 @@ func (in *Installer) UpdateComponents(ctx context.Context, st *state.State, opts
 	if st.Mode.IsDocker() {
 		return in.updateDockerComponents(ctx, st, opts)
 	}
+	updated, answered := false, false
 	if opts.wants(ComponentApp) {
-		if err := in.updateApp(ctx, st); err != nil {
+		var err error
+		answered = in.answersDirectly(ctx, st)
+		if updated, err = in.updateApp(ctx, st); err != nil {
 			return err
 		}
 	}
@@ -226,6 +229,9 @@ func (in *Installer) UpdateComponents(ctx context.Context, st *state.State, opts
 		} else if err := in.unmanaged(ComponentCrowdSec, opts); err != nil {
 			return err
 		}
+	}
+	if updated {
+		return in.checkUpdated(ctx, st, answered, "")
 	}
 	if opts.wants(ComponentApp) {
 		in.waitHealthy(ctx, st, 30*time.Second)
@@ -257,14 +263,15 @@ func (in *Installer) unmanaged(component string, opts UpdateOptions) error {
 	return fmt.Errorf("tm does not manage %s on this install", component)
 }
 
-func (in *Installer) updateApp(ctx context.Context, st *state.State) error {
+func (in *Installer) updateApp(ctx context.Context, st *state.State) (bool, error) {
 	switch st.Mode {
 	case answers.ModeFullNative, answers.ModeTMNative:
-		return in.updateNative(ctx, &st.Answers)
+		return in.updateNative(ctx, st)
 	case answers.ModeAgentBinary:
-		return in.updateAgentBinary(ctx)
+		err := in.updateAgentBinary(ctx)
+		return err == nil, err
 	}
-	return nil
+	return false, nil
 }
 
 type traefikPlan struct {
@@ -640,6 +647,13 @@ func (in *Installer) updateDockerComponents(ctx context.Context, st *state.State
 		pull = append(pull, services...)
 		up = append(up, services...)
 	}
+	answered := false
+	var before string
+	var known error
+	if opts.wants(ComponentApp) {
+		answered = in.answersDirectly(ctx, st)
+		before, known = in.appContainer(ctx, st, images)
+	}
 	in.UI.Step("Pulling images")
 	if err := in.compose(ctx, st.Dir, pull...); err != nil {
 		return err
@@ -660,6 +674,9 @@ func (in *Installer) updateDockerComponents(ctx context.Context, st *state.State
 		}
 	}
 	if opts.wants(ComponentApp) {
+		if now, err := in.appContainer(ctx, st, images); known == nil && err == nil && now != before {
+			return in.checkUpdated(ctx, st, answered, now)
+		}
 		in.waitHealthy(ctx, st, 30*time.Second)
 	}
 	return nil

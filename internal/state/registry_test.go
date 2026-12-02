@@ -1,10 +1,13 @@
 package state
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/chr0nzz/tm-cli/internal/answers"
 )
 
 func TestRegistryLifecycle(t *testing.T) {
@@ -102,5 +105,55 @@ func TestRegistryPathDefault(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "/tmp/xdg")
 	if got := registryPath(); got != "/tmp/xdg/tm/installs.yml" {
 		t.Fatalf("unexpected default registry path %s", got)
+	}
+}
+
+func TestRegistryMustBeTrusted(t *testing.T) {
+	isolate(t)
+	t.Chdir(t.TempDir())
+	saved := savedInstall(t, answers.ModeFull, t.TempDir())
+	p := os.Getenv("TM_REGISTRY")
+	refused := func(name string) {
+		t.Helper()
+		before, _ := os.ReadFile(p)
+		if _, err := Resolve(""); err == nil || errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), p) || !strings.Contains(err.Error(), "--dir") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if st, err := Resolve(saved.Dir); err != nil || st.Save() != nil {
+			t.Errorf("%s: --dir must keep working: %v", name, err)
+		}
+		if err := Register("/srv/other"); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if after, _ := os.ReadFile(p); string(after) != string(before) {
+			t.Errorf("%s: the file changed", name)
+		}
+	}
+	chmodPath(t, p, 0o646)
+	refused("writable by others")
+	chmodPath(t, p, 0o644)
+	linkTo(t, p)
+	refused("link")
+	if err := errors.Join(os.Remove(p), os.Symlink(filepath.Join(t.TempDir(), "new"), p)); err != nil {
+		t.Fatal(err)
+	}
+	refused("dangling link")
+	if target, _ := os.Readlink(p); exists(target) {
+		t.Error("the link was followed")
+	}
+}
+
+func TestWriteRegistryReplacesALink(t *testing.T) {
+	isolate(t)
+	p := os.Getenv("TM_REGISTRY")
+	target := writeTemp(t, t.TempDir(), "target", "keep")
+	if err := os.Symlink(target, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRegistry([]string{"/srv/a"}); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(target); string(data) != "keep" {
+		t.Fatalf("the link was followed: %s", data)
 	}
 }

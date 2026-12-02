@@ -121,6 +121,16 @@ func (in *Installer) checks(ctx context.Context, st *state.State) []Check {
 			}, Advice: "tm update"},
 		)
 	}
+	if st.Mode == answers.ModeTMNative || st.Mode == answers.ModeFullNative {
+		checks = append(checks, Check{Name: "one regular user owns and runs the install", Soft: true, Run: func(ctx context.Context) (bool, string) {
+			user, err := in.buildUser(ctx, a)
+			if err != nil {
+				detail, _, _ := strings.Cut(err.Error(), "\n")
+				return false, "tm update cannot rebuild it: " + detail
+			}
+			return true, user
+		}, Advice: "see " + serviceUserDocs})
+	}
 	if st.Mode == answers.ModeAgentBinary {
 		checks = append(checks, Check{Name: "tma binary present", Run: func(ctx context.Context) (bool, string) {
 			fi, err := os.Stat(answers.AgentBinaryPath)
@@ -184,7 +194,7 @@ func (in *Installer) checks(ctx context.Context, st *state.State) []Check {
 					return true, "no plugins declared"
 				}
 				return dirWritableBy(pluginsStorageDir, nativeUser)
-			}, Advice: "sudo chown -R " + nativeUser + ": " + pluginsStorageDir},
+			}, Advice: "sudo chown -hR " + nativeUser + ":$(id -g " + nativeUser + ") " + pluginsStorageDir},
 			Check{Name: "logrotate drop-in present", Soft: true, Run: func(ctx context.Context) (bool, string) {
 				if !host.Exists(render.LogrotatePath) {
 					return false, render.LogrotatePath + " missing, the access log grows forever"
@@ -356,7 +366,7 @@ func acmeWritableCheck(st *state.State) (Check, bool) {
 				return false, answers.NativeAcmePath + " is owned by " + owner
 			}
 			return true, answers.NativeAcmePath
-		}, Advice: "sudo chown " + nativeUser + ": " + answers.NativeAcmePath}, true
+		}, Advice: "sudo chown -h " + nativeUser + ":$(id -g " + nativeUser + ") " + answers.NativeAcmePath}, true
 	case answers.ModeFull, answers.ModeTMDocker, answers.ModeAgentDocker, answers.ModeAgentDockerTraefik:
 	default:
 		return Check{}, false

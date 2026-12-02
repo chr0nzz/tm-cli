@@ -1204,6 +1204,11 @@ func (a Answers) MarshalYAML() (any, error) {
 	if err := add("mode", string(a.Mode)); err != nil {
 		return nil, err
 	}
+	if a.Channel != "" && a.Channel != ChannelStable {
+		if err := add("channel", a.Channel); err != nil {
+			return nil, err
+		}
+	}
 	for _, s := range a.Sections() {
 		var v any
 		switch s {
