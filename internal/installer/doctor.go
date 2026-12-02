@@ -31,7 +31,7 @@ func (in *Installer) Doctor(ctx context.Context, st *state.State) (failed int, e
 	if err := in.prepare(st); err != nil {
 		return 0, err
 	}
-	checks := in.checks(st)
+	checks := in.checks(ctx, st)
 	for _, c := range checks {
 		ok, detail := c.Run(ctx)
 		label := c.Name
@@ -59,7 +59,7 @@ func (in *Installer) Doctor(ctx context.Context, st *state.State) (failed int, e
 	return failed, nil
 }
 
-func (in *Installer) checks(st *state.State) []Check {
+func (in *Installer) checks(ctx context.Context, st *state.State) []Check {
 	a := &st.Answers
 	var checks []Check
 	if st.Mode.IsDocker() {
@@ -251,6 +251,15 @@ func (in *Installer) checks(st *state.State) []Check {
 				return false, "cannot verify an external traefik compose"
 			}, Advice: `healthcheck test: ["CMD-SHELL", "[ ! -f /signals/restart.sig ] || (rm /signals/restart.sig && kill -TERM 1)"]`})
 		}
+	}
+	if st.Mode.IsDocker() && a.Restart.Method == answers.RestartProxy {
+		notice := &proxyNotice{}
+		if n := in.proxyNotice(ctx, st); n != nil {
+			notice = n
+		}
+		checks = append(checks, Check{Name: "socket proxy settings", Soft: true, Run: func(ctx context.Context) (bool, string) {
+			return notice.Detail == "", notice.Detail
+		}, Advice: notice.Advice})
 	}
 	if a.CrowdSec.Mode != answers.CrowdSecNone {
 		checks = append(checks, Check{Name: "crowdsec lapi reachable", Soft: a.CrowdSec.Mode == answers.CrowdSecConnect, Run: func(ctx context.Context) (bool, string) {

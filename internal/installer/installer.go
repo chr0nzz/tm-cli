@@ -84,6 +84,9 @@ func (in *Installer) Install(ctx context.Context, a *answers.Answers, opts Optio
 			in.Compose = cmd
 		}
 		composeCmd = strings.Join(in.Compose, " ")
+		if err := in.ensureProxySupport(ctx, a, out); err != nil {
+			return nil, err
+		}
 	}
 	st := state.New(a, in.Version, composeCmd)
 	switch a.Mode {

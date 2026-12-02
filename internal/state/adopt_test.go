@@ -233,7 +233,14 @@ func TestAdoptTMDockerHostPort(t *testing.T) {
 }
 
 func TestAdoptTMDockerProxy(t *testing.T) {
-	st, _, _ := adopt(t, "tm-docker-proxy")
+	for _, fixture := range []string{"tm-docker-proxy", "tm-docker-proxy-restarts"} {
+		t.Run(fixture, func(t *testing.T) { checkTMDockerProxy(t, fixture) })
+	}
+}
+
+func checkTMDockerProxy(t *testing.T, fixture string) {
+	t.Helper()
+	st, _, _ := adopt(t, fixture)
 	a := st.Answers
 	if !a.Access.ViaTraefik || a.Hosts.Manager != "tm.lab.internal" || a.TLS.Method != answers.TLSNone {
 		t.Fatalf("access: %+v hosts %+v tls %+v", a.Access, a.Hosts, a.TLS)

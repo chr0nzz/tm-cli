@@ -55,7 +55,7 @@ curl -fsSL https://get-traefik.xyzlab.dev | bash -s -- --mode agent
 | `tm password reset` | Asks for a new password and sets it (`--random`, `--stdin`, `--disable-otp`) |
 | `tm reconfigure [--section <id>]` | Re-runs the wizard pre-filled, regenerates tm-owned files, restarts (`--list` shows the sections) |
 | `tm add crowdsec` | Adds CrowdSec to an existing install |
-| `tm doctor` | Checks Docker, ports, DNS, `acme.json`, health endpoints, CrowdSec |
+| `tm doctor` | Checks Docker, ports, DNS, `acme.json`, socket proxy settings, health endpoints, CrowdSec |
 | `tm uninstall` | Stops the services and removes the files tm wrote, keeping any you changed. `--purge` also removes configs, data and volumes. `--self` removes `tm` itself and leaves installs running |
 | `tm version` | Prints the version |
 | `tm self-update` | Updates `tm` itself (`--version` picks a release) |
@@ -189,6 +189,27 @@ A Linux service update builds as the user that owns the install directory and ru
 | Existing install directory | Empty, or a checkout of the Traefik Manager repository |
 
 A CrowdSec update upgrades only the `crowdsec` package (apt, dnf, yum, zypper), restarts it when the version changed and waits for `cscli lapi status`. On Arch, run `pacman -Syu` instead. A Docker image pinned to a tag in `docker-compose.yml` is pulled at that tag, and `tm update` says so.
+
+---
+
+## Socket proxy
+
+`restart.method: proxy` adds a `socket-proxy` service (`tecnativa/docker-socket-proxy`, pinned) to the modes that run their own proxy (`full`, `tm-docker`, `agent-docker-traefik`):
+
+| Setting | Value |
+|---|---|
+| `ALLOW_RESTARTS` | `1` |
+| `POST` | `1` |
+| `CONTAINERS` | `0` |
+| `EVENTS` | `0` |
+
+It can stop, restart or kill any container. It cannot create one. `poison-pill` needs no Docker access at all.
+
+| Install | What to do |
+|---|---|
+| Created by an earlier tm | Update Traefik Manager to 1.16.0 or newer, then run `tm reconfigure`. `tm doctor` and `tm status` show when this applies |
+| Traefik Manager older than 1.16.0 | Keep the old settings until it is updated. `tm install` and `tm reconfigure` pull the newer image first and stop if it is still older |
+| Your own proxy, shared with other services | Check what they need before changing it |
 
 ---
 

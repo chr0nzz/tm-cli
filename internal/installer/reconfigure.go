@@ -109,6 +109,11 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 			in.UI.Warn("keeping " + f.Path + " as is; run tm reconfigure again to apply the change later")
 		}
 	}
+	if keep, asked := overwrite[composeName]; !asked || keep {
+		if err := in.ensureProxySupport(ctx, a, out); err != nil {
+			return err
+		}
+	}
 	if a.Mode == answers.ModeFullNative || a.Mode == answers.ModeTMNative && a.Native.ServiceUser {
 		if err := in.ensureNativeUser(ctx); err != nil {
 			return err
