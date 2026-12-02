@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -75,6 +76,9 @@ package. A Traefik or CrowdSec that tm did not install is brought under tm with 
 			if channel != "" && opts.Check {
 				return errors.New("--channel cannot be combined with --check")
 			}
+			if channel != "" && opts.Component != installer.ComponentAll && opts.Component != installer.ComponentApp {
+				return errors.New("--channel applies to the app: run tm update --channel " + channel)
+			}
 			ctx, cancel := signalContext()
 			defer cancel()
 			u := ui.New()
@@ -89,7 +93,8 @@ package. A Traefik or CrowdSec that tm did not install is brought under tm with 
 					return err
 				}
 			}
-			if err := inst.UpdateComponents(ctx, st, opts); err != nil {
+			updateErr := updateComponents(inst, ctx, st, opts)
+			if err := updateErr; err != nil && !errors.Is(err, installer.ErrAppDown) {
 				if opts.Adopt || opts.Pin != "" || opts.Unpin {
 					if serr := st.Save(); serr != nil {
 						u.Warn("could not save tm state: " + serr.Error())
@@ -100,13 +105,13 @@ package. A Traefik or CrowdSec that tm did not install is brought under tm with 
 			if opts.Check && !opts.Adopt && opts.Pin == "" && !opts.Unpin {
 				return nil
 			}
-			if err := st.Save(); err != nil {
-				u.Warn("could not save tm state: " + err.Error())
-			}
 			if opts.Check {
+				if err := st.Save(); err != nil {
+					u.Warn("could not save tm state: " + err.Error())
+				}
 				return nil
 			}
-			return inst.Status(ctx, st)
+			return finishUpdate(ctx, u, inst, st, updateErr)
 		},
 	}
 	cmd.Flags().StringVar(&channel, "channel", "", "switch release channel: stable or beta")
@@ -119,6 +124,15 @@ package. A Traefik or CrowdSec that tm did not install is brought under tm with 
 	cmd.Flags().BoolVar(&opts.Hub, "hub", false, "also run cscli hub update and cscli hub upgrade")
 	_ = cmd.Flags().MarkHidden("channel")
 	return cmd
+}
+
+var updateComponents = (*installer.Installer).UpdateComponents
+
+func finishUpdate(ctx context.Context, u *ui.UI, inst *installer.Installer, st *state.State, updateErr error) error {
+	if err := st.Save(); err != nil {
+		u.Warn("could not save tm state: " + err.Error())
+	}
+	return errors.Join(inst.Status(ctx, st), updateErr)
 }
 
 func newLogsCmd() *cobra.Command {

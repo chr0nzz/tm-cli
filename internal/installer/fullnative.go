@@ -16,6 +16,16 @@ import (
 const traefikUnit = "traefik"
 
 func (in *Installer) installFullNative(ctx context.Context, a *answers.Answers, out *render.Output, st *state.State) error {
+	builder, err := in.installBuilder(ctx, a)
+	if err != nil {
+		return err
+	}
+	for _, dir := range serviceDirs(a) {
+		if err := ensureOwned(ctx, dir, builder); err != nil {
+			return err
+		}
+	}
+	in.UI.OK("Directories owned by " + builder)
 	version, err := in.installTraefikBinary(ctx)
 	if err != nil {
 		return err
@@ -23,10 +33,10 @@ func (in *Installer) installFullNative(ctx context.Context, a *answers.Answers, 
 	st.TraefikVersion = version
 	in.TraefikVersion = version
 	in.UI.Step("Installing Traefik Manager")
-	if err := in.cloneOrPullNative(ctx, a); err != nil {
+	if err := in.cloneOrPullNative(ctx, a, builder); err != nil {
 		return err
 	}
-	if err := in.buildNativeVenv(ctx, a.Native.InstallDir); err != nil {
+	if err := in.buildNativeVenv(ctx, a.Native.InstallDir, builder); err != nil {
 		return err
 	}
 	if err := in.installCrowdSecPackage(ctx, a); err != nil {
@@ -37,22 +47,6 @@ func (in *Installer) installFullNative(ctx context.Context, a *answers.Answers, 
 	}
 	in.registerCrowdSecNative(ctx, a)
 	in.reloadCrowdSec(ctx, a)
-	if err := in.ensureNativeUser(ctx); err != nil {
-		return err
-	}
-	owned := []string{
-		a.Native.InstallDir,
-		a.Native.DataDir,
-		answers.NativeTraefikConfigDir,
-		answers.NativeTraefikStateDir,
-		answers.NativeTraefikLogDir,
-	}
-	for _, dir := range owned {
-		if err := host.Chown(dir, nativeUser+":", true); err != nil {
-			return err
-		}
-	}
-	in.UI.OK("Directories owned by " + nativeUser)
 	if err := host.Systemctl(ctx, "daemon-reload"); err != nil {
 		return err
 	}

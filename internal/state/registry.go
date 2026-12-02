@@ -8,7 +8,11 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/chr0nzz/tm-cli/internal/host"
 )
+
+var errRegistry = errors.New("cannot use the registry")
 
 type registryFile struct {
 	Installs []string `yaml:"installs"`
@@ -33,11 +37,14 @@ func registryPath() string {
 
 func readRegistry() ([]string, error) {
 	p := registryPath()
+	if !present(p) {
+		return nil, nil
+	}
+	if err := host.CheckTrusted(p, false); err != nil {
+		return nil, fmt.Errorf("%w: %w, so tm does not use this list of installs: check HOME and TM_REGISTRY, or pass --dir", errRegistry, err)
+	}
 	data, err := os.ReadFile(p)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
 		return nil, fmt.Errorf("read %s: %w", p, err)
 	}
 	var f registryFile
@@ -49,9 +56,6 @@ func readRegistry() ([]string, error) {
 
 func writeRegistry(paths []string) error {
 	p := registryPath()
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return fmt.Errorf("create %s: %w", filepath.Dir(p), err)
-	}
 	if paths == nil {
 		paths = []string{}
 	}
@@ -59,7 +63,7 @@ func writeRegistry(paths []string) error {
 	if err != nil {
 		return fmt.Errorf("encode %s: %w", p, err)
 	}
-	if err := os.WriteFile(p, data, 0o644); err != nil {
+	if err := host.WriteAtomic(p, data, 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", p, err)
 	}
 	return nil
@@ -101,6 +105,9 @@ func Registry() ([]string, error) {
 func Register(path string) error {
 	path = expandDir(path)
 	paths, err := readRegistry()
+	if errors.Is(err, errRegistry) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

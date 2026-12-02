@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/chr0nzz/tm-cli/internal/answers"
+	"github.com/chr0nzz/tm-cli/internal/host"
 	"github.com/chr0nzz/tm-cli/internal/state"
 	"github.com/chr0nzz/tm-cli/internal/ui"
 )
@@ -45,6 +46,9 @@ func TestResetArgs(t *testing.T) {
 }
 
 func TestNativeResetPlanPassesSettingsPathAndRunsInTheInstallDir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root")
+	}
 	dir := t.TempDir()
 	st := nativeState(t, dir)
 	settings := filepath.Join(st.Answers.Native.DataDir, "manager.yml")
@@ -55,6 +59,10 @@ func TestNativeResetPlanPassesSettingsPathAndRunsInTheInstallDir(t *testing.T) {
 	if err := os.WriteFile(flask, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	origUnit := unitUser
+	unitUser = func(context.Context) (string, bool, error) { return host.CurrentUser(), true, nil }
+	defer func() { unitUser = origUnit }()
+	st.Answers.Native.ServiceUser = false
 	in := &Installer{UI: ui.NewPlain(os.Stderr)}
 	plan, err := in.planFor(context.Background(), st, resetArgs(PasswordResetOptions{}))
 	if err != nil {

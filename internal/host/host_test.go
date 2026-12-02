@@ -179,20 +179,6 @@ func TestMkdirAllDirect(t *testing.T) {
 	}
 }
 
-func TestChmodDirect(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "f")
-	if err := os.WriteFile(path, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := Chmod(path, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	fi, _ := os.Stat(path)
-	if fi.Mode().Perm() != 0o600 {
-		t.Errorf("mode = %o", fi.Mode().Perm())
-	}
-}
-
 func TestRemoveDirect(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "f")
@@ -408,8 +394,11 @@ func TestRunAs(t *testing.T) {
 	if own.Args[0] == "sudo" {
 		t.Fatalf("running as the current user must not shell out to sudo: %v", own.Args)
 	}
+	if os.Geteuid() == 0 {
+		t.Skip("running as root")
+	}
 	other := RunAs(context.Background(), "traefik-manager", "git", "-C", "/opt/x", "pull")
-	want := []string{"sudo", "-u", "traefik-manager", "git", "-C", "/opt/x", "pull"}
+	want := []string{"sudo", "-u", "traefik-manager", "setsid", "-w", "git", "-C", "/opt/x", "pull"}
 	if strings.Join(other.Args, " ") != strings.Join(want, " ") {
 		t.Fatalf("args = %v, want %v", other.Args, want)
 	}

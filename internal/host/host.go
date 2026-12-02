@@ -4,28 +4,30 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
+	"time"
 )
 
 var (
 	lookPath = exec.LookPath
 	geteuid  = os.Geteuid
+	pipeWait = 5 * time.Second
 )
 
 func IsRoot() bool { return geteuid() == 0 }
 
 func CurrentUser() string {
-	if u := os.Getenv("USER"); u != "" {
-		return u
+	uid := strconv.Itoa(geteuid())
+	if acct, err := LookupAccountID(uid); err == nil {
+		return acct.Name
 	}
-	if u, err := user.Current(); err == nil && u.Username != "" {
-		return u.Username
-	}
-	return ""
+	return uid
 }
 
 func HasCommand(name string) bool {
@@ -50,19 +52,84 @@ func Privileged(ctx context.Context, name string, args ...string) *exec.Cmd {
 }
 
 func RunAs(ctx context.Context, user, name string, args ...string) *exec.Cmd {
-	if user == "" || user == CurrentUser() {
+	cmd := runAs(ctx, user, name, args...)
+	cmd.WaitDelay = pipeWait
+	return cmd
+}
+
+func runAs(ctx context.Context, user, name string, args ...string) *exec.Cmd {
+	if user == "" {
 		return Command(ctx, name, args...)
+	}
+	acct, lookupErr := LookupAccount(user)
+	if lookupErr == nil && int(acct.UID) == geteuid() {
+		cmd := Command(ctx, name, args...)
+		ownSession(cmd, nil)
+		return cmd
+	}
+	if IsRoot() {
+		cmd := Command(ctx, name, args...)
+		if lookupErr != nil {
+			cmd.Err = fmt.Errorf("cannot run %s as %s: %w", filepath.Base(name), user, lookupErr)
+			return cmd
+		}
+		switchAccount(cmd, acct)
+		return cmd
 	}
 	if !HasCommand("sudo") {
 		cmd := Command(ctx, name, args...)
 		cmd.Err = fmt.Errorf("sudo is required to run %s as %s", filepath.Base(name), user)
 		return cmd
 	}
-	return Command(ctx, "sudo", append([]string{"-u", user, name}, args...)...)
+	target := user
+	if lookupErr == nil {
+		target = acct.Name
+	} else if _, err := strconv.ParseUint(user, 10, 32); err == nil {
+		target = "#" + user
+	}
+	run := append([]string{name}, args...)
+	if HasCommand("setsid") {
+		run = append([]string{"setsid", "-w"}, run...)
+	}
+	cmd := Command(ctx, "sudo", append([]string{"-u", target}, run...)...)
+	cmd.Dir = "/"
+	return cmd
+}
+
+func switchAccount(cmd *exec.Cmd, acct Account) {
+	cmd.Env = accountEnv(acct)
+	ownSession(cmd, &syscall.Credential{Uid: acct.UID, Gid: acct.GID, Groups: acct.Groups})
+}
+
+func ownSession(cmd *exec.Cmd, cred *syscall.Credential) {
+	cmd.Dir = "/"
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Credential: cred}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+}
+
+func accountEnv(acct Account) []string {
+	path := os.Getenv("PATH")
+	if path == "" {
+		path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	}
+	env := []string{"PATH=" + path, "HOME=" + acct.Home, "USER=" + acct.Name, "LOGNAME=" + acct.Name}
+	for _, k := range []string{"TERM", "LANG", "LC_ALL", "LC_CTYPE", "http_proxy", "https_proxy", "no_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"} {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
 }
 
 func Run(cmd *exec.Cmd) error {
-	if cmd.Stdin == nil {
+	if cmd.WaitDelay > 0 {
+		if cmd.Stdout == nil {
+			cmd.Stdout = struct{ io.Writer }{os.Stdout}
+		}
+		if cmd.Stderr == nil {
+			cmd.Stderr = struct{ io.Writer }{os.Stderr}
+		}
+	} else if cmd.Stdin == nil {
 		cmd.Stdin = os.Stdin
 	}
 	if cmd.Stdout == nil {
@@ -71,7 +138,7 @@ func Run(cmd *exec.Cmd) error {
 	if cmd.Stderr == nil {
 		cmd.Stderr = os.Stderr
 	}
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return wrapErr(cmd, err, "")
 	}
 	return nil
@@ -80,7 +147,7 @@ func Run(cmd *exec.Cmd) error {
 func Output(cmd *exec.Cmd) (string, error) {
 	out, err := cmd.CombinedOutput()
 	s := strings.TrimSpace(string(out))
-	if err != nil {
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return s, wrapErr(cmd, err, s)
 	}
 	return s, nil

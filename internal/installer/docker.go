@@ -17,14 +17,11 @@ import (
 
 func (in *Installer) installDocker(ctx context.Context, a *answers.Answers, out *render.Output, st *state.State) error {
 	in.UI.Step("Creating directory structure at " + a.Dir)
-	privileged := !host.IsRoot() && host.NeedsPrivilege(a.Dir)
-	if err := in.writeOutput(a, out, st, nil); err != nil {
+	if err := prepareDockerDir(ctx, a.Dir); err != nil {
 		return err
 	}
-	if privileged {
-		if err := host.Chown(a.Dir, host.CurrentUser()+":", true); err != nil {
-			return err
-		}
+	if err := in.writeOutput(a, out, st, nil); err != nil {
+		return err
 	}
 	in.UI.Step("Pulling images")
 	if err := in.compose(ctx, a.Dir, "pull"); err != nil {
@@ -42,6 +39,16 @@ func (in *Installer) installDocker(ctx context.Context, a *answers.Answers, out 
 		in.TempPassword = in.fetchPasswordDocker(ctx)
 	}
 	return nil
+}
+
+func prepareDockerDir(ctx context.Context, dir string) error {
+	if host.IsRoot() || !host.NeedsPrivilege(dir) {
+		return nil
+	}
+	if host.Exists(dir) {
+		return fmt.Errorf("%s already exists and %s cannot write to it: choose a directory that does not exist yet, or run tm as the user that owns it", dir, host.CurrentUser())
+	}
+	return ensureOwned(ctx, dir, host.CurrentUser())
 }
 
 func (in *Installer) composeCmd(ctx context.Context, dir string, args ...string) *exec.Cmd {
@@ -70,6 +77,23 @@ func (in *Installer) ensureCompose() error {
 		return err
 	}
 	in.Compose = cmd
+	return nil
+}
+
+func (in *Installer) resolveCompose(st *state.State) error {
+	if len(in.Compose) > 0 || st.ComposeCmd == "" {
+		return in.ensureCompose()
+	}
+	if cmd, ok := host.KnownComposeCommand(st.ComposeCmd); ok {
+		in.Compose = cmd
+		return nil
+	}
+	if err := in.ensureCompose(); err != nil {
+		return err
+	}
+	detected := strings.Join(in.Compose, " ")
+	in.UI.Warn(fmt.Sprintf("compose_cmd %q in %s is not a compose command tm supports, using %s", st.ComposeCmd, st.Path, detected))
+	st.ComposeCmd = detected
 	return nil
 }
 

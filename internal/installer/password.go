@@ -103,9 +103,9 @@ func (in *Installer) nativeResetPlan(ctx context.Context, st *state.State, args 
 	if !host.Exists(flask) {
 		return resetPlan{}, fmt.Errorf("no flask binary at %s: run tm update to rebuild the virtualenv", flask)
 	}
-	owner, err := host.FileOwner(settings)
+	owner, err := in.buildUser(ctx, a)
 	if err != nil {
-		return resetPlan{}, err
+		return resetPlan{}, fmt.Errorf("%w, or follow the manual reset at https://traefik-manager.xyzlab.dev/reset-password", err)
 	}
 	full := append([]string{"env", "HOME=" + a.Native.InstallDir, "SETTINGS_PATH=" + settings, flask}, args...)
 	cmd := host.RunAs(ctx, owner, full[0], full[1:]...)
