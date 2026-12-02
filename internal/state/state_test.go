@@ -11,6 +11,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/chr0nzz/tm-cli/internal/answers"
+	"github.com/chr0nzz/tm-cli/internal/testguard"
 )
 
 var placeholders = []string{
@@ -42,7 +43,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("TM_REGISTRY", filepath.Join(dir, "installs.yml"))
-	code := m.Run()
+	code := testguard.Run(m)
 	os.RemoveAll(dir)
 	os.Exit(code)
 }
@@ -179,7 +180,8 @@ func TestNewSaveLoadRoundTrip(t *testing.T) {
 
 func TestLoadKeepsAnswerDefaultsForAbsentFields(t *testing.T) {
 	isolate(t)
-	p := writeTemp(t, t.TempDir(), "state.yml", "version: 1\nmode: tm-docker\ntm_version: 1.12.0\ndir: /srv/tm\nanswers:\n  mode: tm-docker\n  hosts:\n    manager: m.example.com\n")
+	dir := t.TempDir()
+	p := writeTemp(t, dir, ".tm/state.yml", "version: 1\nmode: tm-docker\ntm_version: 1.12.0\ndir: "+dir+"\nanswers:\n  mode: tm-docker\n  hosts:\n    manager: m.example.com\n")
 	st, err := Load(p)
 	if err != nil {
 		t.Fatal(err)
@@ -187,6 +189,9 @@ func TestLoadKeepsAnswerDefaultsForAbsentFields(t *testing.T) {
 	a := st.Answers
 	if !a.Access.ViaTraefik || !a.Network.External || a.Network.Name != answers.DefaultNetwork || a.Mounts.AccessLogPath != answers.DefaultAccessLogPath || a.Hosts.Manager != "m.example.com" {
 		t.Fatalf("defaults not applied: %+v", a)
+	}
+	if a.Dir != dir {
+		t.Fatalf("answers dir = %s, want %s", a.Dir, dir)
 	}
 	if st.OwnedFiles == nil {
 		t.Fatal("owned files must never be nil")
@@ -316,5 +321,26 @@ func TestModified(t *testing.T) {
 func TestHash(t *testing.T) {
 	if Hash([]byte("")) != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" {
 		t.Fatal("sha256 hex mismatch")
+	}
+}
+
+func TestNativeStateIsOnlyReadFromItsFixedPath(t *testing.T) {
+	isolate(t)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".tm"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, ".tm", "state.yml")
+	for _, mode := range []answers.Mode{answers.ModeTMNative, answers.ModeFullNative, answers.ModeAgentBinary} {
+		body := "version: 1\nmode: " + string(mode) + "\nanswers:\n  mode: " + string(mode) + "\n"
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "only reads from") {
+			t.Errorf("%s: err = %v", mode, err)
+		}
+		if _, err := Resolve(dir); err == nil {
+			t.Errorf("%s: --dir must not accept it", mode)
+		}
 	}
 }

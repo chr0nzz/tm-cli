@@ -55,13 +55,22 @@ curl -fsSL https://get-traefik.xyzlab.dev | bash -s -- --mode agent
 | `tm password reset` | Asks for a new password and sets it (`--random`, `--stdin`, `--disable-otp`) |
 | `tm reconfigure [--section <id>]` | Re-runs the wizard pre-filled, regenerates tm-owned files, restarts (`--list` shows the sections) |
 | `tm add crowdsec` | Adds CrowdSec to an existing install |
-| `tm doctor` | Checks Docker, ports, DNS, `acme.json`, health endpoints, CrowdSec |
+| `tm doctor` | Checks Docker, ports, DNS, `acme.json`, socket proxy settings, health endpoints, CrowdSec |
 | `tm uninstall` | Stops the services and removes the files tm wrote, keeping any you changed. `--purge` also removes configs, data and volumes. `--self` removes `tm` itself and leaves installs running |
 | `tm version` | Prints the version |
 | `tm self-update` | Updates `tm` itself (`--version` picks a release) |
 | `tm completion bash\|zsh\|fish` | Shell completion |
 
 Commands find the install from `--dir` or `TM_DIR`, then the current directory, then the installs `tm` already knows about.
+
+| Found through | Used when |
+|---|---|
+| `--dir`, `TM_DIR` | Always. Check the directory first when it belongs to another user |
+| Current directory | The directory, `.tm`, `.tm/state.yml` and `docker-compose.yml` belong to you or root, are not symbolic links, and only their owner can change them. Group write is accepted for the owner's private group. Otherwise `tm` stops and asks for `--dir` |
+| `~/.config/tm/installs.yml`, `TM_REGISTRY` | The file belongs to you or root and only its owner can change it. Otherwise `tm` stops and asks for `--dir` |
+| `/etc/traefik-manager/tm-state.yml`, `/etc/traefik-manager-agent/tm-state.yml` | Your list of installs is empty. The same rules apply |
+
+`sudo tm` in a directory that belongs to your user needs `--dir`: `sudo tm update --dir ~/traefik-stack`. A `.tm/state.yml` is only used for the directory it is in: after moving an install, change `dir` in that file.
 
 ---
 
@@ -170,7 +179,59 @@ tm install --dry-run --answers answers.yml --output ./out
 
 A Traefik binary update verifies the release checksum, keeps the old binary as `traefik.prev` with its owner and file capabilities, swaps the binary atomically and restarts the unit. If `/ping` does not answer within 30 seconds (or the unit is not active, when Traefik has no ping endpoint), the previous binary is restored.
 
+`tm update` exits with an error when the app it just updated is not running, keeps restarting, or stopped answering on its own port. It waits up to 90 seconds, saves its state and prints the status first, and rolls nothing back: check `tm logs`. An app that runs but that tm cannot reach is not an error.
+
+A Linux service update builds as the user that owns the install directory and runs the service, never as root. When they differ, or belong to root, `tm update` stops and prints the steps in [Changing the service user](#changing-the-service-user).
+
+| Path | Requirement |
+|---|---|
+| Directory tm gives to the service user | Does not exist yet, or already belongs to that user. No symbolic links in the path, parent directories owned by root and not writable by others |
+| Existing install directory | Empty, or a checkout of the Traefik Manager repository |
+
 A CrowdSec update upgrades only the `crowdsec` package (apt, dnf, yum, zypper), restarts it when the version changed and waits for `cscli lapi status`. On Arch, run `pacman -Syu` instead. A Docker image pinned to a tag in `docker-compose.yml` is pulled at that tag, and `tm update` says so.
+
+---
+
+## Socket proxy
+
+`restart.method: proxy` adds a `socket-proxy` service (`tecnativa/docker-socket-proxy`, pinned) to the modes that run their own proxy (`full`, `tm-docker`, `agent-docker-traefik`):
+
+| Setting | Value |
+|---|---|
+| `ALLOW_RESTARTS` | `1` |
+| `POST` | `1` |
+| `CONTAINERS` | `0` |
+| `EVENTS` | `0` |
+
+It can stop, restart or kill any container. It cannot create one. `poison-pill` needs no Docker access at all.
+
+| Install | What to do |
+|---|---|
+| Created by an earlier tm | Update Traefik Manager to 1.16.0 or newer, then run `tm reconfigure`. `tm doctor` and `tm status` show when this applies |
+| Traefik Manager older than 1.16.0 | Keep the old settings until it is updated. `tm install` and `tm reconfigure` pull the newer image first and stop if it is still older |
+| Your own proxy, shared with other services | Check what they need before changing it |
+
+---
+
+## Changing the service user
+
+tm does not move an existing install to another user. Change the user by hand, in this order. Replace `traefik-manager` in `id`, `useradd`, `User=` and `chown` with the user it should run as, and the paths with yours. Check first that the directories hold nothing else.
+
+```bash
+sudo systemctl stop traefik-manager
+id traefik-manager || sudo useradd --system --no-create-home --shell /usr/sbin/nologin traefik-manager
+sudo sed -i -e '/^[[:space:]]*User[[:space:]]*=/d' -e 's/^\[Service\]/&\nUser=traefik-manager/' /etc/systemd/system/traefik-manager.service
+sudo systemctl daemon-reload
+systemctl show -p User traefik-manager | grep -qFx 'User=traefik-manager' && ! systemctl is-active --quiet traefik-manager && sudo chown -hR traefik-manager:$(id -g traefik-manager) /opt/traefik-manager /var/lib/traefik-manager && sudo systemctl start traefik-manager
+```
+
+| Check | How |
+|---|---|
+| The service uses the new user | The last command changes nothing until it does. Remove `User=` from the drop-in files in `systemctl cat traefik-manager`, then run the last two commands again |
+| Full native | Use the steps `tm update` prints, they cover Traefik too |
+| Traefik files | The user needs to read and write the Traefik files this install uses |
+| `restart.method: socket` | Add the user to the `docker` group |
+| `native.service_user` | Run `tm reconfigure --section user` and pick what the service now uses, as that user unless it is `traefik-manager` |
 
 ---
 
@@ -190,7 +251,7 @@ tm update --channel stable       # move it back
 | Linux service | tracks `main` | tracks `dev` |
 | Agent binary | releases only | not available, use the Docker agent |
 
-`tm` stores the channel, so a plain `tm update` keeps an install where it is, and `tm status` shows which channel it is on. Switching rewrites the image tag in `docker-compose.yml`, or checks out the other branch for a Linux service, then updates and restarts. Details and what to expect: [Beta](https://traefik-manager.xyzlab.dev/beta).
+`tm` stores the channel, so a plain `tm update` keeps an install where it is, and `tm status` shows which channel it is on. Switching rewrites the image tag in `docker-compose.yml`, or checks out the other branch for a Linux service, then updates and restarts. The channel is saved as soon as that is done, also when the update itself fails afterwards. `--channel` works with `tm update` and `tm update app`. Details and what to expect: [Beta](https://traefik-manager.xyzlab.dev/beta).
 
 ---
 
@@ -200,8 +261,9 @@ Installs made by the old `setup.sh` are adopted automatically:
 
 | Install | Adopted when |
 |---|---|
-| Docker modes | Any `tm` command run in the install directory, or with `--dir` |
-| Linux service, agent binary | Any `tm` command when no Docker install is found, or `tm install` with the same mode, which then offers update or reconfigure |
+| Docker modes | Any `tm` command run in the install directory (see [Commands](#commands)), or with `--dir` |
+| Linux service, agent binary | Any `tm` command when no other install and no `tm-state.yml` is found, or `tm install` with the same mode, which then offers update or reconfigure |
+| Docker modes, on a host with a Linux service or agent binary | Not adopted while its `tm-state.yml` cannot be used: fix or move that file first. When the service runs from the same directory, tm uses that install instead, from its `tm-state.yml` or, when there is none, from the systemd unit |
 
 Secrets stay in the compose file or unit until the first `tm reconfigure`, which moves them to `.env` (or `/etc/traefik-manager-agent/env` for the binary agent).
 

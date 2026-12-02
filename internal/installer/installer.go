@@ -28,6 +28,8 @@ type Installer struct {
 	TraefikVersion  string
 	bouncer         render.BouncerPlan
 	staticBackup    string
+	serviceUser     string
+	channel         string
 }
 
 func New(u *ui.UI, version string) *Installer {
@@ -39,6 +41,8 @@ type Options struct {
 	OutputDir string
 }
 
+var mkdirAll = host.MkdirAll
+
 var ErrAborted = errors.New("aborted")
 
 const traefikStaticRel = "traefik/traefik.yml"
@@ -49,13 +53,26 @@ func (in *Installer) Install(ctx context.Context, a *answers.Answers, opts Optio
 	}
 	static := in.readBouncerStatic(a)
 	in.bouncer = render.Bouncer(a, static)
-	out, err := render.Render(render.Input{Answers: a, User: host.CurrentUser(), Static: static})
+	user, err := in.runUser(ctx, a, nil)
+	if err != nil {
+		return nil, err
+	}
+	out, err := render.Render(render.Input{Answers: a, User: user, Static: static})
 	if err != nil {
 		return nil, err
 	}
 	if opts.DryRun {
 		in.staticBackup = ""
 		return nil, in.dryRun(a, out, opts.OutputDir)
+	}
+	if a.Mode == answers.ModeTMNative && !a.Native.ServiceUser && isRootUser(user) {
+		return nil, errInstallAsRoot
+	}
+	if a.Mode == answers.ModeTMNative || a.Mode == answers.ModeFullNative {
+		in.useServiceUser(user)
+		if err := checkInstallPaths(a, user); err != nil {
+			return nil, err
+		}
 	}
 	composeCmd := ""
 	if a.Mode.IsDocker() {
@@ -67,6 +84,9 @@ func (in *Installer) Install(ctx context.Context, a *answers.Answers, opts Optio
 			in.Compose = cmd
 		}
 		composeCmd = strings.Join(in.Compose, " ")
+		if err := in.ensureProxySupport(ctx, a, out); err != nil {
+			return nil, err
+		}
 	}
 	st := state.New(a, in.Version, composeCmd)
 	switch a.Mode {
@@ -99,7 +119,11 @@ func (in *Installer) writeOutput(a *answers.Answers, out *render.Output, st *sta
 	base := a.Dir
 	for _, d := range out.Dirs {
 		p := resolvePath(base, d)
-		if err := host.MkdirAll(p, 0o755); err != nil {
+		make := mkdirAll
+		if in.serviceOwned(a, p) {
+			make = func(p string, _ os.FileMode) error { return in.mkdirAsService(p) }
+		}
+		if err := make(p, 0o755); err != nil {
 			return fmt.Errorf("create %s: %w", p, err)
 		}
 	}
@@ -109,7 +133,7 @@ func (in *Installer) writeOutput(a *answers.Answers, out *render.Output, st *sta
 			continue
 		}
 		if f.Fill && host.Exists(p) {
-			existing, err := host.ReadFile(p)
+			existing, err := in.readOutput(a, p)
 			if err != nil {
 				return fmt.Errorf("read %s: %w", p, err)
 			}
@@ -127,7 +151,11 @@ func (in *Installer) writeOutput(a *answers.Answers, out *render.Output, st *sta
 		if mode == 0 {
 			mode = 0o644
 		}
-		if err := host.WriteFile(p, []byte(f.Content), mode); err != nil {
+		write := func() error { return host.WriteFile(p, []byte(f.Content), mode) }
+		if in.serviceOwned(a, p) {
+			write = func() error { return in.writeAsService(p, f.Content, mode) }
+		}
+		if err := write(); err != nil {
 			return fmt.Errorf("write %s: %w", p, err)
 		}
 		if !f.CreateOnly && !f.Fill && !f.Untracked {
@@ -139,6 +167,14 @@ func (in *Installer) writeOutput(a *answers.Answers, out *render.Output, st *sta
 		in.UI.OK(displayPath(base, f.Path) + " written")
 	}
 	return nil
+}
+
+func (in *Installer) readOutput(a *answers.Answers, p string) ([]byte, error) {
+	if a.Mode == answers.ModeFullNative && in.serviceOwned(a, p) {
+		data, _, err := host.ReadRegular(p)
+		return data, err
+	}
+	return host.ReadFile(p)
 }
 
 func resolvePath(base, p string) string {
@@ -178,17 +214,11 @@ func (in *Installer) dryRun(a *answers.Answers, out *render.Output, outputDir st
 	}
 	for _, f := range out.Files {
 		p := filepath.Join(outputDir, strings.TrimPrefix(f.Path, "/"))
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			return err
-		}
 		mode := f.Mode
 		if mode == 0 {
 			mode = 0o644
 		}
-		if err := os.WriteFile(p, []byte(f.Content), mode); err != nil {
-			return err
-		}
-		if err := os.Chmod(p, mode); err != nil {
+		if err := host.WriteAtomic(p, []byte(f.Content), mode); err != nil {
 			return err
 		}
 		in.UI.OK(strings.TrimPrefix(f.Path, "/"))

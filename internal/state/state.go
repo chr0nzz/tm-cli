@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -47,6 +48,7 @@ type State struct {
 	InstalledAt    time.Time         `yaml:"installed_at"`
 	UpdatedAt      time.Time         `yaml:"updated_at"`
 	Adopted        bool              `yaml:"adopted"`
+	BuildPending   bool              `yaml:"build_pending,omitempty"`
 	ComposeCmd     string            `yaml:"compose_cmd"`
 	Dir            string            `yaml:"dir"`
 	OwnedFiles     map[string]string `yaml:"owned_files"`
@@ -90,6 +92,11 @@ func New(a *answers.Answers, tmVersion, composeCmd string) *State {
 }
 
 func Load(path string) (*State, error) {
+	if (path == nativeStatePath || path == agentBinaryStatePath) && present(path) {
+		if err := checkTrusted(path, filepath.Dir(path)); err != nil {
+			return nil, err
+		}
+	}
 	if !exists(path) {
 		return nil, fmt.Errorf("%w: %s does not exist", ErrNotFound, path)
 	}
@@ -112,6 +119,16 @@ func Load(path string) (*State, error) {
 	}
 	if s.Answers.Mode != s.Mode {
 		return nil, fmt.Errorf("%s: answers mode %q does not match state mode %q", path, s.Answers.Mode, s.Mode)
+	}
+	if s.Mode.IsSystemd() && path != PathFor(&s.Answers) {
+		return nil, fmt.Errorf("%s records a %s install, which tm only reads from %s", path, s.Mode, PathFor(&s.Answers))
+	}
+	if s.Mode.IsDocker() {
+		in := filepath.Dir(filepath.Dir(path))
+		if !sameDir(s.Dir, in) {
+			return nil, fmt.Errorf("%s records an install in %s, but it is in %s: if you moved the install, change dir in that file", path, s.Dir, in)
+		}
+		s.Answers.Dir = s.Dir
 	}
 	if s.OwnedFiles == nil {
 		s.OwnedFiles = map[string]string{}
@@ -145,6 +162,20 @@ func (s *State) Save() error {
 		return fmt.Errorf("write %s: %w", s.Path, err)
 	}
 	return Register(s.Path)
+}
+
+func present(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil || !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR)
+}
+
+func checkTrusted(file string, dirs ...string) error {
+	for _, d := range dirs {
+		if err := host.CheckTrusted(d, true); err != nil {
+			return err
+		}
+	}
+	return host.CheckTrusted(file, false)
 }
 
 func fileMode(path string) os.FileMode {

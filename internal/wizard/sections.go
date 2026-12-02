@@ -38,7 +38,7 @@ var layoutOptions = []huh.Option[string]{
 }
 
 var dockerRestartOptions = []huh.Option[string]{
-	huh.NewOption("Docker socket proxy (recommended - one extra container, minimal socket exposure)", answers.RestartProxy),
+	huh.NewOption("Docker socket proxy (recommended - one extra container, no direct socket access)", answers.RestartProxy),
 	huh.NewOption("Poison pill (no extra container - adds a healthcheck to Traefik compose)", answers.RestartPoisonPill),
 	huh.NewOption("Direct Docker socket (simplest - full Docker access, higher risk)", answers.RestartSocket),
 }
@@ -50,7 +50,7 @@ var nativeRestartOptions = []huh.Option[string]{
 
 var agentRestartOptions = []huh.Option[string]{
 	huh.NewOption("None", answers.RestartNone),
-	huh.NewOption("Socket proxy (recommended - minimal socket exposure)", answers.RestartProxy),
+	huh.NewOption("Socket proxy (recommended - no direct socket access)", answers.RestartProxy),
 	huh.NewOption("Poison pill (signal file, no Docker socket)", answers.RestartPoisonPill),
 	huh.NewOption("Direct Docker socket", answers.RestartSocket),
 }

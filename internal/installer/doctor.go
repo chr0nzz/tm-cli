@@ -31,7 +31,7 @@ func (in *Installer) Doctor(ctx context.Context, st *state.State) (failed int, e
 	if err := in.prepare(st); err != nil {
 		return 0, err
 	}
-	checks := in.checks(st)
+	checks := in.checks(ctx, st)
 	for _, c := range checks {
 		ok, detail := c.Run(ctx)
 		label := c.Name
@@ -59,7 +59,7 @@ func (in *Installer) Doctor(ctx context.Context, st *state.State) (failed int, e
 	return failed, nil
 }
 
-func (in *Installer) checks(st *state.State) []Check {
+func (in *Installer) checks(ctx context.Context, st *state.State) []Check {
 	a := &st.Answers
 	var checks []Check
 	if st.Mode.IsDocker() {
@@ -120,6 +120,16 @@ func (in *Installer) checks(st *state.State) []Check {
 				return host.Exists(p), p
 			}, Advice: "tm update"},
 		)
+	}
+	if st.Mode == answers.ModeTMNative || st.Mode == answers.ModeFullNative {
+		checks = append(checks, Check{Name: "one regular user owns and runs the install", Soft: true, Run: func(ctx context.Context) (bool, string) {
+			user, err := in.buildUser(ctx, a)
+			if err != nil {
+				detail, _, _ := strings.Cut(err.Error(), "\n")
+				return false, "tm update cannot rebuild it: " + detail
+			}
+			return true, user
+		}, Advice: "see " + serviceUserDocs})
 	}
 	if st.Mode == answers.ModeAgentBinary {
 		checks = append(checks, Check{Name: "tma binary present", Run: func(ctx context.Context) (bool, string) {
@@ -184,7 +194,7 @@ func (in *Installer) checks(st *state.State) []Check {
 					return true, "no plugins declared"
 				}
 				return dirWritableBy(pluginsStorageDir, nativeUser)
-			}, Advice: "sudo chown -R " + nativeUser + ": " + pluginsStorageDir},
+			}, Advice: "sudo chown -hR " + nativeUser + ":$(id -g " + nativeUser + ") " + pluginsStorageDir},
 			Check{Name: "logrotate drop-in present", Soft: true, Run: func(ctx context.Context) (bool, string) {
 				if !host.Exists(render.LogrotatePath) {
 					return false, render.LogrotatePath + " missing, the access log grows forever"
@@ -241,6 +251,15 @@ func (in *Installer) checks(st *state.State) []Check {
 				return false, "cannot verify an external traefik compose"
 			}, Advice: `healthcheck test: ["CMD-SHELL", "[ ! -f /signals/restart.sig ] || (rm /signals/restart.sig && kill -TERM 1)"]`})
 		}
+	}
+	if st.Mode.IsDocker() && a.Restart.Method == answers.RestartProxy {
+		notice := &proxyNotice{}
+		if n := in.proxyNotice(ctx, st); n != nil {
+			notice = n
+		}
+		checks = append(checks, Check{Name: "socket proxy settings", Soft: true, Run: func(ctx context.Context) (bool, string) {
+			return notice.Detail == "", notice.Detail
+		}, Advice: notice.Advice})
 	}
 	if a.CrowdSec.Mode != answers.CrowdSecNone {
 		checks = append(checks, Check{Name: "crowdsec lapi reachable", Soft: a.CrowdSec.Mode == answers.CrowdSecConnect, Run: func(ctx context.Context) (bool, string) {
@@ -347,7 +366,7 @@ func acmeWritableCheck(st *state.State) (Check, bool) {
 				return false, answers.NativeAcmePath + " is owned by " + owner
 			}
 			return true, answers.NativeAcmePath
-		}, Advice: "sudo chown " + nativeUser + ": " + answers.NativeAcmePath}, true
+		}, Advice: "sudo chown -h " + nativeUser + ":$(id -g " + nativeUser + ") " + answers.NativeAcmePath}, true
 	case answers.ModeFull, answers.ModeTMDocker, answers.ModeAgentDocker, answers.ModeAgentDockerTraefik:
 	default:
 		return Check{}, false

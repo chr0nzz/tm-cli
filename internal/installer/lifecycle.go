@@ -22,10 +22,7 @@ import (
 
 func (in *Installer) prepare(st *state.State) error {
 	if st.Mode.IsDocker() {
-		if st.ComposeCmd != "" && len(in.Compose) == 0 {
-			in.Compose = strings.Fields(st.ComposeCmd)
-		}
-		return in.ensureCompose()
+		return in.resolveCompose(st)
 	}
 	return nil
 }
@@ -39,6 +36,7 @@ type ServiceStatus struct {
 type Health struct {
 	URL     string
 	OK      bool
+	Code    int
 	Version string
 	Err     string
 }
@@ -102,6 +100,7 @@ func (in *Installer) Status(ctx context.Context, st *state.State) error {
 		u.Blank()
 		u.Warn("files changed since tm wrote them: " + strings.Join(modified, ", "))
 	}
+	in.warnProxy(ctx, st)
 	u.Blank()
 	if !running {
 		u.Info("some services are not running, try: tm logs")
@@ -236,6 +235,7 @@ func probe(ctx context.Context, url, hostHeader string) Health {
 		return h
 	}
 	defer resp.Body.Close()
+	h.Code = resp.StatusCode
 	if resp.StatusCode != http.StatusOK {
 		h.Err = fmt.Sprintf("http %d", resp.StatusCode)
 		return h
@@ -273,7 +273,7 @@ func (in *Installer) waitHealthy(ctx context.Context, st *state.State, timeout t
 }
 
 func (in *Installer) SwitchChannel(ctx context.Context, st *state.State, channel string) error {
-	if st.Answers.Channel == channel {
+	if st.Answers.Channel == channel && !in.onOtherChannel(st, channel) {
 		return nil
 	}
 	a := st.Answers.Clone()
@@ -282,10 +282,19 @@ func (in *Installer) SwitchChannel(ctx context.Context, st *state.State, channel
 	if err := a.Validate(); err != nil {
 		return err
 	}
-	st.Answers.Channel = channel
+	if st.Mode.IsSystemd() {
+		in.channel = channel
+		return nil
+	}
 	if st.Mode.IsDocker() {
+		if err := composeUnchanged(st, a); err != nil {
+			return err
+		}
 		out, err := render.Render(render.Input{Answers: a, User: host.CurrentUser()})
 		if err != nil {
+			return err
+		}
+		if err := in.ensureProxySupport(ctx, a, out); err != nil {
 			return err
 		}
 		for _, f := range out.Files {
@@ -301,8 +310,47 @@ func (in *Installer) SwitchChannel(ctx context.Context, st *state.State, channel
 			st.OwnedFiles[f.Path] = state.Hash([]byte(f.Content))
 		}
 	}
-	in.UI.OK("switched to the " + channel + " channel")
+	in.channelSwitched(st, channel)
 	return nil
+}
+
+func composeUnchanged(st *state.State, a *answers.Answers) error {
+	file := filepath.Join(st.Dir, "docker-compose.yml")
+	why := ""
+	if st.Adopted {
+		why = "was not written by tm"
+	} else {
+		modified, err := st.Modified()
+		if err != nil {
+			return err
+		}
+		for _, m := range modified {
+			if st.AbsPath(m) == file {
+				why = "was changed since tm wrote it"
+			}
+		}
+	}
+	if why == "" {
+		return nil
+	}
+	return fmt.Errorf("%s %s, so tm does not rewrite it to switch channel: set the %s image tag to %s by hand, or run tm reconfigure first", file, why, appName(st), a.ImageTag())
+}
+
+func (in *Installer) onOtherChannel(st *state.State, channel string) bool {
+	if !st.Mode.IsDocker() {
+		return false
+	}
+	_, image := composeService(in.composeImages(st), appName(st))
+	tag := state.ImageTag(image)
+	return channel == answers.ChannelStable && tag == answers.ChannelBeta || channel == answers.ChannelBeta && tag == "latest"
+}
+
+func (in *Installer) channelSwitched(st *state.State, channel string) {
+	st.Answers.Channel = channel
+	if err := st.Save(); err != nil {
+		in.UI.Warn("could not save tm state: " + err.Error())
+	}
+	in.UI.OK("switched to the " + channel + " channel")
 }
 
 func (in *Installer) Update(ctx context.Context, st *state.State) error {

@@ -2,10 +2,17 @@ package cli
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/chr0nzz/tm-cli/internal/answers"
+	"github.com/chr0nzz/tm-cli/internal/installer"
+	"github.com/chr0nzz/tm-cli/internal/state"
+	"github.com/chr0nzz/tm-cli/internal/ui"
 )
 
 func run(t *testing.T, args ...string) (string, error) {
@@ -171,11 +178,73 @@ func TestUpdateRejectsUnknownComponentAndFlagMixes(t *testing.T) {
 		"unknown component":  {"update", "nginx"},
 		"cannot be combined": {"update", "traefik", "--pin", "v3", "--unpin"},
 		"apply to Traefik":   {"update", "crowdsec", "--pin", "v3"},
+		"applies to the app": {"update", "traefik", "--channel", "beta"},
 	}
 	for want, args := range cases {
 		_, err := run(t, args...)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%v: expected %q, got %v", args, want, err)
+		}
+	}
+}
+
+func TestUpdateReportsTheAppBeingDown(t *testing.T) {
+	bin, dir := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TM_REGISTRY", filepath.Join(dir, "installs.yml"))
+	a := answers.Defaults(answers.ModeTMDocker)
+	a.Dir = dir
+	a.Access.ViaTraefik = false
+	a.Access.Port = "1"
+	a.Finalize()
+	st := state.New(a, "test", "docker compose")
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	orig := updateComponents
+	defer func() { updateComponents = orig }()
+	for _, want := range []error{nil, installer.ErrAppDown, errors.New("failed")} {
+		updateComponents = func(*installer.Installer, context.Context, *state.State, installer.UpdateOptions) error { return want }
+		_, err := run(t, "update", "--dir", dir)
+		if !errors.Is(err, want) || (err == nil) != (want == nil) {
+			t.Errorf("want %v, got %v", want, err)
+		}
+	}
+}
+
+func TestFinishUpdateSavesPrintsTheStatusAndFails(t *testing.T) {
+	bin, dir := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TM_REGISTRY", filepath.Join(dir, "installs.yml"))
+	a := answers.Defaults(answers.ModeTMDocker)
+	a.Dir = dir
+	a.Access.ViaTraefik = false
+	a.Access.Port = "1"
+	a.Channel = answers.ChannelBeta
+	a.Finalize()
+	for _, want := range []error{nil, installer.ErrAppDown} {
+		st := state.New(a, "test", "docker compose")
+		var out bytes.Buffer
+		u := ui.NewPlain(&out)
+		err := finishUpdate(context.Background(), u, installer.New(u, "test"), st, want)
+		if !errors.Is(err, want) || (err == nil) != (want == nil) {
+			t.Fatalf("want %v, got %v", want, err)
+		}
+		if !strings.Contains(out.String(), "Health") {
+			t.Fatalf("no status:\n%s", out.String())
+		}
+		got, err := state.Load(st.Path)
+		if err != nil || got.Answers.Channel != answers.ChannelBeta {
+			t.Fatalf("state not saved: %v %+v", err, got)
+		}
+		if err := os.Remove(st.Path); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

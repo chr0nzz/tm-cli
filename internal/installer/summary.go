@@ -59,7 +59,7 @@ func (in *Installer) staticConfigSummary(a *answers.Answers) {
 	switch a.Restart.Method {
 	case answers.RestartProxy:
 		u.KVMuted("Restart method", "socket proxy (tecnativa/docker-socket-proxy)")
-		u.Line("%s", ui.MutedStyle.Render("The socket-proxy service is running alongside TM with minimal permissions."))
+		u.Line("%s", ui.MutedStyle.Render("The socket-proxy service can stop, restart or kill any container. It cannot create one."))
 	case answers.RestartPoisonPill:
 		u.KVMuted("Restart method", "poison pill (signal file)")
 		if a.Restart.TraefikSystemd {
