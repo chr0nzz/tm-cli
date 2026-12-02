@@ -288,7 +288,7 @@ func TestResolveKeepsTheRecordedStateOfAMatchingUnit(t *testing.T) {
 	if st, err := Resolve(dir); err == nil || !strings.Contains(err.Error(), "/srv/other") || !strings.Contains(err.Error(), dir) {
 		t.Fatalf("another recorded directory must be refused: %v %v", st != nil, err)
 	}
-	saved.Dir = ""
+	saved.Dir = dir + "/"
 	if err := saved.Save(); err != nil {
 		t.Fatal(err)
 	}
