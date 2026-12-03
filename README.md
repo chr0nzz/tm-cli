@@ -173,7 +173,7 @@ tm install --dry-run --answers answers.yml --output ./out
 | Flag | What it does |
 |---|---|
 | `--adopt` | Records a native Traefik (systemd unit and binary) or CrowdSec that tm did not install, so tm updates it |
-| `--major` | Lets Traefik move to a new major version. Without it tm stays on the newest release of the installed major |
+| `--major` | Lets Traefik move to a new major version. Without it tm stays on the newest release of the installed major, and stops when it cannot read the installed version |
 | `--pin v3.8` | Keeps Traefik on a line (`v3`, `v3.8`) or an exact version (`v3.8.1`). `--unpin` removes it |
 | `--hub` | Also runs `cscli hub update` and `cscli hub upgrade` |
 

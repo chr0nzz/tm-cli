@@ -274,6 +274,8 @@ func (in *Installer) updateApp(ctx context.Context, st *state.State) (bool, erro
 	return false, nil
 }
 
+var errTraefikUnknown = errors.New("the installed Traefik version is unknown")
+
 type traefikPlan struct {
 	Current  string
 	Target   string
@@ -304,6 +306,9 @@ func planTraefik(ctx context.Context, current, pin string, allowMajor bool) (tra
 		latest, err := latestRelease(ctx, ghrelease.TraefikRepo)
 		if err != nil {
 			return p, err
+		}
+		if !haveCurrent && !allowMajor {
+			return p, fmt.Errorf("%w, so tm cannot tell whether %s is a new major version or an older release: run tm update traefik --major to install it anyway, or pin a version with --pin", errTraefikUnknown, latest)
 		}
 		p.Target = latest
 		lv, ok := ghrelease.ParseVersion(latest)
@@ -718,6 +723,8 @@ func (in *Installer) ComponentReports(ctx context.Context, st *state.State, allo
 		}
 		plan, err := planTraefik(ctx, r.Installed, t.Pin, allowMajor)
 		switch {
+		case errors.Is(err, errTraefikUnknown):
+			r.Note = "installed version unknown, tm update traefik --major installs the newest release"
 		case err != nil:
 			r.Note = "latest unknown: " + err.Error()
 		default:
