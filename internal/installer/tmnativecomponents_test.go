@@ -139,7 +139,7 @@ func TestUpdateTraefikOnTMDockerWithNativeTraefik(t *testing.T) {
 	if err := quiet().UpdateComponents(context.Background(), st, UpdateOptions{Component: ComponentTraefik}); err != nil {
 		t.Fatal(err)
 	}
-	f.mustRun("cp -a "+bin+" "+bin+".prev", "write "+bin+".new", "mv -f "+bin+".new "+bin, "systemctl restart proxy")
+	f.mustRun("cp -a --remove-destination "+bin+" "+bin+".prev", "write "+bin+".new", "mv -f "+bin+".new "+bin, "systemctl restart proxy")
 	if st.TraefikVersion != "v3.9.1" {
 		t.Fatalf("state version %q", st.TraefikVersion)
 	}

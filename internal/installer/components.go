@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -36,6 +37,7 @@ var (
 	fetchTraefik   = ghrelease.FetchTraefikBinary
 	detectTraefik  = state.DetectNativeTraefik
 	detectCrowdSec = state.DetectNativeCrowdSec
+	checkRootOnly  = host.CheckRootOnly
 
 	traefikReadyTimeout  = 30 * time.Second
 	traefikSettle        = 5 * time.Second
@@ -427,7 +429,59 @@ func (in *Installer) UpdateTraefikBinary(ctx context.Context, st *state.State, t
 	return nil
 }
 
+func checkTraefikFolders(bin string) error {
+	for d := filepath.Dir(bin); ; d = filepath.Dir(d) {
+		if err := checkRootOnly(d, true); err != nil {
+			return fmt.Errorf("tm only replaces %s when root alone can change it and its folders: %w", bin, err)
+		}
+		if d == "/" || d == "." {
+			return nil
+		}
+	}
+}
+
+func packageOwner(ctx context.Context, bin string) string {
+	if hasCommand("dpkg") {
+		if out, err := outputCmd(host.Command(ctx, "dpkg", "-S", bin)); err == nil {
+			for _, line := range strings.Split(out, "\n") {
+				pkgs, path, ok := strings.Cut(line, ": ")
+				if ok && strings.TrimSpace(path) == bin && !strings.HasPrefix(pkgs, "diversion by") {
+					return strings.TrimSpace(pkgs)
+				}
+			}
+		}
+	}
+	for _, q := range [][]string{{"rpm", "-qf", "--queryformat", "%{NAME}\n"}, {"pacman", "-Qqo"}} {
+		if !hasCommand(q[0]) {
+			continue
+		}
+		out, err := outputCmd(host.Command(ctx, q[0], append(q[1:], bin)...))
+		if name, _, _ := strings.Cut(strings.TrimSpace(out), "\n"); err == nil && name != "" {
+			return strings.TrimSpace(name)
+		}
+	}
+	return ""
+}
+
+func checkTraefikBinary(ctx context.Context, bin string) error {
+	if err := checkTraefikFolders(bin); err != nil {
+		return err
+	}
+	if pathExists(bin) {
+		if err := checkRootOnly(bin, false); err != nil {
+			return fmt.Errorf("tm only replaces %s when root alone can change it and its folders: %w", bin, err)
+		}
+	}
+	if pkg := packageOwner(ctx, bin); pkg != "" {
+		return fmt.Errorf("%s belongs to the %s package: update it with the package manager", bin, pkg)
+	}
+	return nil
+}
+
 func (in *Installer) replaceTraefik(ctx context.Context, st *state.State, t *state.NativeTraefik, target string) error {
+	if err := checkTraefikBinary(ctx, t.Binary); err != nil {
+		return err
+	}
 	arch, err := hostArch()
 	if err != nil {
 		return err
@@ -441,7 +495,7 @@ func (in *Installer) replaceTraefik(ctx context.Context, st *state.State, t *sta
 	caps := fileCaps(ctx, bin)
 	hadPrevious := pathExists(bin)
 	if hadPrevious {
-		if err := runCmd(host.Privileged(ctx, "cp", "-a", bin, prev)); err != nil {
+		if err := runCmd(host.Privileged(ctx, "cp", "-a", "--remove-destination", bin, prev)); err != nil {
 			return fmt.Errorf("keep a copy of %s: %w", bin, err)
 		}
 	}
@@ -500,8 +554,14 @@ func (in *Installer) rollbackTraefik(ctx context.Context, st *state.State, t *st
 	if !hadPrevious {
 		return fmt.Errorf("traefik %s is not healthy and no previous binary was kept to roll back to: %w", target, cause)
 	}
+	if err := checkTraefikFolders(bin); err != nil {
+		return fmt.Errorf("traefik %s is not healthy and %w: %w", target, err, cause)
+	}
+	if err := checkRootOnly(prev, false); err != nil {
+		return fmt.Errorf("traefik %s is not healthy and %s cannot be restored (%v): %w", target, prev, err, cause)
+	}
 	in.UI.Warn("Traefik " + target + " is not healthy, restoring the previous binary")
-	restore := [][]string{{"cp", "-a", prev, next}}
+	restore := [][]string{{"cp", "-a", "--remove-destination", prev, next}}
 	if caps != "" {
 		restore = append(restore, []string{"setcap", caps, next})
 	}

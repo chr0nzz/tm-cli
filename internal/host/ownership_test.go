@@ -205,3 +205,45 @@ func TestCheckTrusted(t *testing.T) {
 		check("another user's directory", root, true, false)
 	}
 }
+
+func TestCheckRootOnly(t *testing.T) {
+	root, _ := withTree(t)
+	dir := filepath.Join(root, "bin")
+	mkdirMode(t, dir, 0o755)
+	file := filepath.Join(dir, "traefik")
+	if err := os.WriteFile(file, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatal(err)
+	}
+	check := func(name, path string, dir, want bool) {
+		t.Helper()
+		if err := CheckRootOnly(path, dir); (err == nil) != want {
+			t.Errorf("%s: %v", name, err)
+		} else if err != nil && !strings.Contains(err.Error(), path) {
+			t.Errorf("%s: the error must name the path: %v", name, err)
+		}
+	}
+	check("root folder", dir, true, true)
+	check("root file", file, false, true)
+	check("link", link, false, false)
+	check("folder as file", dir, false, false)
+	if err := os.Chmod(dir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	check("group writable folder", dir, true, false)
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0o757); err != nil {
+		t.Fatal(err)
+	}
+	check("other writable file", file, false, false)
+	if err := os.Chmod(file, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	trustedUID = uint32(os.Geteuid()) + 1
+	check("other owner", file, false, false)
+}
