@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -329,5 +330,38 @@ func TestSelfUpdateNeverMovesBackwards(t *testing.T) {
 		if err != nil || p.Target != c.target {
 			t.Errorf("%s -> %q force %v: got %q %v, want %q", c.current, c.requested, c.force, p.Target, err, c.target)
 		}
+	}
+}
+
+func TestInterruptedUpdateSavesAndExits130(t *testing.T) {
+	bin, dir := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TM_REGISTRY", filepath.Join(dir, "installs.yml"))
+	a := answers.Defaults(answers.ModeTMDocker)
+	a.Dir = dir
+	a.Access.ViaTraefik = false
+	a.Access.Port = "1"
+	a.Finalize()
+	st := state.New(a, "test", "docker compose")
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	orig := updateComponents
+	defer func() { updateComponents = orig }()
+	updateComponents = func(_ *installer.Installer, _ context.Context, st *state.State, _ installer.UpdateOptions) error {
+		st.TraefikVersion = "v3.9.1"
+		return fmt.Errorf("waiting: %w", context.Canceled)
+	}
+	_, err := run(t, "update", "--dir", dir)
+	var ee *exitError
+	if !errors.As(err, &ee) || ee.code != 130 {
+		t.Fatalf("want exit 130, got %v", err)
+	}
+	got, err := state.Load(st.Path)
+	if err != nil || got.TraefikVersion != "v3.9.1" {
+		t.Fatalf("state not saved: %v %+v", err, got)
 	}
 }
