@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -86,10 +87,167 @@ func TestLockIsReleasedWhenTheHolderDies(t *testing.T) {
 	l.Unlock()
 }
 
-func TestLockUsesTheNearestDirectoryThatExists(t *testing.T) {
+func TestLockCreatesTheStateDirectoryBeforeLocking(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "new", ".tm", "state.yml")
+	first, err := LockFor(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Unlock()
+	fi, err := os.Stat(filepath.Join(filepath.Dir(path), lockName))
+	if err != nil {
+		t.Fatalf("no lock file in the state directory: %v", err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("lock file mode %v, want 0600", fi.Mode().Perm())
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LockFor(path); !errors.Is(err, ErrLocked) {
+		t.Fatalf("a second run got the lock after the state directory was created: %v", err)
+	}
+}
+
+func TestLockIgnoresOthersHoldingTheDirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".tm", "state.yml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	l, err := LockFor(path)
+	if err != nil {
+		t.Fatalf("a lock on the readable directory blocked tm: %v", err)
+	}
+	l.Unlock()
+}
+
+func TestLockRefusesUnsafeLockFiles(t *testing.T) {
+	cases := map[string]func(t *testing.T, lock, outside string){
+		"symbolic link": func(t *testing.T, lock, outside string) {
+			if err := os.Symlink(outside, lock); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"not a plain file": func(t *testing.T, lock, outside string) {
+			if err := os.Link(outside, lock); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"other users": func(t *testing.T, lock, outside string) {
+			if err := os.WriteFile(lock, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(lock, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for want, setup := range cases {
+		t.Run(want, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".tm", "state.yml")
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			outside := filepath.Join(t.TempDir(), "target")
+			if err := os.WriteFile(outside, []byte("keep"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			setup(t, filepath.Join(filepath.Dir(path), lockName), outside)
+			l, err := LockFor(path)
+			if err == nil {
+				l.Unlock()
+				t.Fatal("tm locked an unsafe lock file")
+			}
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("error %q does not say %q", err, want)
+			}
+		})
+	}
+}
+
+func TestLockOwnerRule(t *testing.T) {
+	cases := []struct {
+		owner, euid, dir uint32
+		ok               bool
+	}{
+		{0, 1000, 1000, true},
+		{1000, 1000, 0, true},
+		{1000, 0, 1000, true},
+		{1001, 1000, 1000, false},
+		{1001, 0, 1000, false},
+		{1001, 0, 0, false},
+	}
+	for _, c := range cases {
+		if got := lockOwnerAllowed(c.owner, c.euid, c.dir); got != c.ok {
+			t.Errorf("owner %d euid %d dir %d: got %v", c.owner, c.euid, c.dir, got)
+		}
+	}
+}
+
+func TestLockRefusesADirectoryOfAnotherUser(t *testing.T) {
+	saved := lockPrivileged
+	t.Cleanup(func() { lockPrivileged = saved })
+	lockPrivileged = func(string) bool { return true }
+	if os.Geteuid() == 0 {
+		t.Skip("needs a regular user")
+	}
+	path := filepath.Join(t.TempDir(), ".tm", "state.yml")
+	if _, err := LockFor(path); err == nil || !strings.Contains(err.Error(), "another user") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestLockCreatesTheFileWithSudoWithoutReplacingIt(t *testing.T) {
+	saved := runLockPrivilege
+	t.Cleanup(func() { runLockPrivilege = saved })
+	var ran []string
+	runLockPrivilege = func(name string, args ...string) error {
+		ran = append(ran, name)
+		for _, d := range []string{"/usr/bin", "/bin"} {
+			if _, err := os.Stat(filepath.Join(d, name)); err == nil {
+				return exec.Command(filepath.Join(d, name), args...).Run()
+			}
+		}
+		t.Skipf("%s not found", name)
+		return nil
+	}
 	dir := t.TempDir()
-	if got := lockDir(filepath.Join(dir, "new", ".tm", "state.yml")); got != dir {
-		t.Fatalf("lock dir %s, want %s", got, dir)
+	path := filepath.Join(dir, lockName)
+	euid := uint32(os.Geteuid())
+	if err := prepareLockAsUser(path, euid); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(ran, ",") != "install,ln,rm" {
+		t.Fatalf("ran %v", ran)
+	}
+	fi, err := os.Lstat(path)
+	if err != nil || fi.Mode().Perm() != 0o600 || !fi.Mode().IsRegular() {
+		t.Fatalf("lock file %v %v", fi, err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		t.Fatalf("left %d entries behind", len(entries))
+	}
+	ran = nil
+	if err := prepareLockAsUser(path, euid); err != nil || len(ran) != 0 {
+		t.Fatalf("an existing own lock file was touched: %v %v", ran, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "elsewhere"), path); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareLockAsUser(path, euid); err == nil {
+		t.Fatal("a symbolic link was accepted")
 	}
 }
 
