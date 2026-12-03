@@ -226,6 +226,7 @@ func TestUpdateTraefikBinaryRollsBackWhenPingFails(t *testing.T) {
 	f := newFakeHost(t)
 	releases("v3.9.1", "v3.9.1", "v3.8.0")
 	var healthy atomic.Bool
+	healthy.Store(true)
 	srv := pingServer(&healthy)
 	defer srv.Close()
 	bin := "/usr/local/bin/traefik"
@@ -517,5 +518,66 @@ func TestCrowdSecReportFromAptPolicy(t *testing.T) {
 	r := crowdsecReport(context.Background(), &state.NativeCrowdSec{Unit: "crowdsec", Package: "crowdsec"}, "")
 	if r.Installed != "v1.6.3" || r.Latest != "1.6.4" || !r.Available {
 		t.Fatalf("report %+v", r)
+	}
+}
+
+func TestAdoptedTraefikHealthCheckFollowsThePing(t *testing.T) {
+	cases := []struct {
+		name     string
+		detected string
+		found    bool
+		stored   string
+	}{
+		{"ping moved", "live", true, "dead"},
+		{"ping turned off", "", true, "dead"},
+		{"unit gone from detection", "", false, "dead"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeHost(t)
+			releases("v3.9.1", "v3.9.1", "v3.8.0")
+			var healthy atomic.Bool
+			healthy.Store(true)
+			live := pingServer(&healthy)
+			defer live.Close()
+			dead := appPort(t, 0)
+			urls := map[string]string{"live": live.URL + "/ping", "dead": "http://127.0.0.1:" + dead + "/ping", "": ""}
+			bin := "/usr/local/bin/traefik"
+			f.existing[bin] = true
+			version := "v3.8.0"
+			f.outputs = func(line string) (string, error) {
+				switch line {
+				case bin + " version":
+					return "Version: " + version, nil
+				case "systemctl is-active traefik":
+					return "active", nil
+				}
+				return "", errors.New("unexpected " + line)
+			}
+			f.onRun = func(line string) error {
+				if line == "mv -f "+bin+".new "+bin {
+					version = "v3.9.1"
+				}
+				return nil
+			}
+			detectTraefik = func(string) (*state.NativeTraefik, error) {
+				if !c.found {
+					return nil, state.ErrNotFound
+				}
+				return &state.NativeTraefik{Binary: bin, Unit: "traefik", PingURL: urls[c.detected], Adopted: true}, nil
+			}
+			st := agentBinaryState(t)
+			tr := &state.NativeTraefik{Binary: bin, Unit: "traefik", PingURL: urls[c.stored], Adopted: true}
+			in := &Installer{UI: ui.NewPlain(&bytes.Buffer{})}
+			if err := in.UpdateTraefikBinary(context.Background(), st, tr, false); err != nil {
+				t.Fatalf("update rolled back: %v", err)
+			}
+			if f.index("cp -a "+bin+".prev "+bin+".new") >= 0 {
+				t.Fatal("rolled back")
+			}
+			if c.found && tr.PingURL != urls[c.detected] {
+				t.Fatalf("stored ping %q, want %q", tr.PingURL, urls[c.detected])
+			}
+		})
 	}
 }

@@ -383,7 +383,7 @@ func (in *Installer) UpdateTraefikBinary(ctx context.Context, st *state.State, t
 		}
 		return nil
 	}
-	if err := in.replaceTraefik(ctx, st, t, plan.Target); err != nil {
+	if err := in.replaceTraefik(ctx, st, in.healthCheckFor(ctx, t), plan.Target); err != nil {
 		return err
 	}
 	if current == "" {
@@ -393,6 +393,27 @@ func (in *Installer) UpdateTraefikBinary(ctx context.Context, st *state.State, t
 	}
 	st.TraefikVersion = plan.Target
 	return nil
+}
+
+func (in *Installer) healthCheckFor(ctx context.Context, t *state.NativeTraefik) *state.NativeTraefik {
+	if !t.Adopted {
+		return t
+	}
+	if d, err := detectTraefik(t.Unit); err == nil && d.Binary == t.Binary && d.PingURL != t.PingURL {
+		if d.PingURL == "" {
+			in.UI.Info("Traefik no longer has a ping endpoint, tm checks that " + t.Unit + " stays active instead")
+		} else {
+			in.UI.Info("Traefik answers ping on " + d.PingURL + " now, tm uses that")
+		}
+		t.PingURL = d.PingURL
+	}
+	if t.PingURL == "" || probe(ctx, t.PingURL, "").OK {
+		return t
+	}
+	in.UI.Info(t.PingURL + " does not answer before the update, so tm checks that " + t.Unit + " stays active instead")
+	check := *t
+	check.PingURL = ""
+	return &check
 }
 
 func (in *Installer) replaceTraefik(ctx context.Context, st *state.State, t *state.NativeTraefik, target string) error {
