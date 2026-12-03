@@ -765,7 +765,11 @@ func fakeCompose(t *testing.T, services string) (string, []string) {
 	t.Helper()
 	bin := t.TempDir()
 	log := filepath.Join(bin, "log")
-	script := "#!/bin/sh\nwhile [ \"$1\" != \"-f\" ]; do shift; done\nshift 2\nif [ \"$1 $2\" = \"config --services\" ]; then printf '" + services + "'; exit 0; fi\necho \"$*\" >> " + log + "\n"
+	list := "printf '" + services + "'; exit 0"
+	if services == "FAIL" {
+		list = "echo broken >&2; exit 1"
+	}
+	script := "#!/bin/sh\nwhile [ \"$1\" != \"-f\" ]; do shift; done\nshift 2\nif [ \"$1 $2\" = \"config --services\" ]; then " + list + "; fi\necho \"$*\" >> " + log + "\n"
 	path := filepath.Join(bin, "compose")
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -781,24 +785,28 @@ func TestControlTargetsOnDocker(t *testing.T) {
 		target   string
 		want     string
 		err      string
+		services string
 	}{
-		{answers.ModeFull, true, "restart", "", "restart", ""},
-		{answers.ModeFull, true, "restart", "tm", "restart traefik-manager", ""},
-		{answers.ModeFull, true, "restart", "app", "restart traefik-manager", ""},
-		{answers.ModeFull, true, "restart", "traefik-manager", "restart traefik-manager", ""},
-		{answers.ModeFull, true, "restart", "traefik", "restart traefik", ""},
-		{answers.ModeFull, true, "restart", "crowdsec", "restart crowdsec", ""},
-		{answers.ModeFull, true, "start", "crowdsec", "up -d crowdsec", ""},
-		{answers.ModeFull, true, "restart", "whoami", "restart whoami", ""},
-		{answers.ModeFull, true, "restart", "tma", "", "run tm restart tm"},
-		{answers.ModeFull, false, "restart", "crowdsec", "", "does not manage CrowdSec"},
-		{answers.ModeFull, true, "restart", "nope", "", `unknown target "nope"`},
-		{answers.ModeTMDocker, false, "restart", "traefik", "", "does not manage Traefik"},
-		{answers.ModeAgentDocker, false, "restart", "tma", "restart traefik-manager-agent", ""},
-		{answers.ModeAgentDocker, false, "stop", "traefik-manager-agent", "stop traefik-manager-agent", ""},
-		{answers.ModeAgentDocker, false, "restart", "tm", "", "run tm restart tma"},
-		{answers.ModeAgentDocker, false, "restart", "traefik", "", "does not manage Traefik"},
-		{answers.ModeAgentDockerTraefik, false, "restart", "traefik", "restart traefik", ""},
+		{answers.ModeFull, true, "restart", "", "restart", "", ""},
+		{answers.ModeFull, true, "restart", "tm", "restart traefik-manager", "", ""},
+		{answers.ModeFull, true, "restart", "app", "restart traefik-manager", "", ""},
+		{answers.ModeFull, true, "restart", "traefik-manager", "restart traefik-manager", "", ""},
+		{answers.ModeFull, true, "restart", "traefik", "restart traefik", "", ""},
+		{answers.ModeFull, true, "restart", "crowdsec", "restart crowdsec", "", ""},
+		{answers.ModeFull, true, "start", "crowdsec", "up -d crowdsec", "", ""},
+		{answers.ModeFull, true, "restart", "whoami", "restart whoami", "", ""},
+		{answers.ModeFull, true, "restart", "tma", "", "run tm restart tm", ""},
+		{answers.ModeFull, false, "restart", "crowdsec", "", "does not manage CrowdSec", ""},
+		{answers.ModeFull, true, "restart", "nope", "", `unknown target "nope"`, ""},
+		{answers.ModeTMDocker, false, "restart", "traefik", "", "does not manage Traefik", ""},
+		{answers.ModeTMDocker, false, "restart", "traefik", "restart traefik", "", "traefik\\ntraefik-manager\\n"},
+		{answers.ModeFull, true, "restart", "whoami", "", "list the compose services", "FAIL"},
+		{answers.ModeFull, true, "restart", "--help", "", "list the compose services", "FAIL"},
+		{answers.ModeAgentDocker, false, "restart", "tma", "restart traefik-manager-agent", "", ""},
+		{answers.ModeAgentDocker, false, "stop", "traefik-manager-agent", "stop traefik-manager-agent", "", ""},
+		{answers.ModeAgentDocker, false, "restart", "tm", "", "run tm restart tma", ""},
+		{answers.ModeAgentDocker, false, "restart", "traefik", "", "does not manage Traefik", ""},
+		{answers.ModeAgentDockerTraefik, false, "restart", "traefik", "restart traefik", "", ""},
 	}
 	for _, c := range cases {
 		t.Run(string(c.mode)+" "+c.action+" "+c.target, func(t *testing.T) {
@@ -809,7 +817,11 @@ func TestControlTargetsOnDocker(t *testing.T) {
 			a.Dir = t.TempDir()
 			a.Finalize()
 			st := state.New(a, "test", "")
-			log, compose := fakeCompose(t, "traefik\\ntraefik-manager\\nwhoami\\n")
+			services := c.services
+			if services == "" {
+				services = "traefik-manager\\nwhoami\\n"
+			}
+			log, compose := fakeCompose(t, services)
 			in := quiet()
 			in.Compose = compose
 			err := in.Control(context.Background(), st, c.action, c.target)
