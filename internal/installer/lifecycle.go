@@ -578,13 +578,6 @@ func (in *Installer) dockerTarget(ctx context.Context, st *state.State, action, 
 			return "", wrongAppTarget(st, action, target)
 		}
 		return app, nil
-	case "traefik", "crowdsec":
-		for _, n := range names {
-			if n == target {
-				return target, nil
-			}
-		}
-		return "", notManaged(action, target)
 	}
 	for _, n := range names {
 		if n == target {
@@ -593,13 +586,16 @@ func (in *Installer) dockerTarget(ctx context.Context, st *state.State, action, 
 	}
 	out, err := in.composeOutput(ctx, st.Dir, "config", "--services")
 	if err != nil {
-		return target, nil
+		return "", fmt.Errorf("list the compose services to check %q: %w", target, err)
 	}
 	services := strings.Fields(out)
 	for _, n := range services {
 		if n == target {
 			return target, nil
 		}
+	}
+	if target == "traefik" || target == "crowdsec" {
+		return "", notManaged(action, target)
 	}
 	valid := []string{appTargetWord(st)}
 	for _, n := range names {
