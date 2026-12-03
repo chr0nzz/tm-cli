@@ -247,3 +247,37 @@ func TestUpdatePullsTheCustomAppWhateverTraefikDoes(t *testing.T) {
 		t.Fatalf("compose:\n%s", c)
 	}
 }
+
+func TestCustomImageOutputHidesAnInvalidStateValue(t *testing.T) {
+	newFakeHost(t)
+	a := answers.Defaults(answers.ModeFull)
+	a.Dir = t.TempDir()
+	a.Domain = "example.com"
+	a.TLS.Email = "me@example.com"
+	a.Finalize()
+	st := savedState(t, a)
+	writeCompose(t, st)
+	st.Answers.Images = answers.Images{Registry: "registry.example.test/\x1b[31mevil", Tag: "dev\x1b]0;x\x07"}
+	check := func(where, out string) {
+		t.Helper()
+		if strings.Contains(out, "\x1b[31m") || strings.Contains(out, "\x1b]0;") || strings.Contains(out, "\x07") || strings.Contains(out, "evil") {
+			t.Fatalf("%s prints the raw state value: %q", where, out)
+		}
+		if !strings.Contains(out, "invalid image in tm-state") {
+			t.Fatalf("%s: %q", where, out)
+		}
+	}
+	check("status", channelLabel(&st.Answers))
+	r, ok := customImageReport(st, nil)
+	if !ok {
+		t.Fatal("no report for a custom image")
+	}
+	check("report", r.Installed+" "+r.Note)
+	compose, _ := composeRecorder(t)
+	var out bytes.Buffer
+	in := &Installer{UI: ui.NewPlain(&out), Compose: compose}
+	if err := in.pullApp(context.Background(), st); err != nil {
+		t.Fatal(err)
+	}
+	check("pull", out.String())
+}
