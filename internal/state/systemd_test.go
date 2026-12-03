@@ -355,3 +355,40 @@ func TestAdoptSystemdTellsFullNativeFromTMNative(t *testing.T) {
 		t.Fatal("the traefik unit must be recorded as owned so reconfigure and uninstall see it")
 	}
 }
+
+func TestAdoptSystemdRestartServiceName(t *testing.T) {
+	cases := []struct {
+		name string
+		exec string
+		want string
+	}{
+		{"quoted", `ExecStart=/bin/systemctl restart "traefik"`, "traefik"},
+		{"quoted template", `ExecStart=/bin/systemctl restart "traefik@main.service"`, "traefik@main.service"},
+		{"quoted dotted", `ExecStart=/bin/systemctl restart "traefik.edge.service"`, "traefik.edge.service"},
+		{"unquoted", `ExecStart=/bin/systemctl restart traefik`, "traefik"},
+		{"unquoted template", `ExecStart=/bin/systemctl restart traefik@main.service`, "traefik@main.service"},
+		{"shell", `ExecStart=/bin/sh -c 'rm -f /x && systemctl restart traefik@main'`, "traefik@main"},
+		{"quoted invalid", `ExecStart=/bin/systemctl restart "traefik; reboot"`, "traefik"},
+		{"quoted escaped", `ExecStart=/bin/systemctl restart "tr\"aefik"`, "traefik"},
+		{"quoted unit type", `ExecStart=/bin/systemctl restart "traefik.socket"`, "traefik"},
+		{"quoted empty", `ExecStart=/bin/systemctl restart ""`, "traefik"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			unitSandbox(t)
+			installUnit(t, "traefik-manager.service", nativeUnitPath)
+			installUnit(t, "traefik-restart.path", restartPathUnit)
+			unitBody := "[Unit]\nDescription=Restart Traefik\n\n[Service]\nType=oneshot\nExecStart=-/bin/rm -f \"/var/lib/traefik-manager/signals/restart.sig\"\n" + tc.exec + "\n"
+			if err := os.WriteFile(restartServiceUnit, []byte(unitBody), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			st, _, err := AdoptSystemd()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := st.Answers.Restart.TraefikService; got != tc.want {
+				t.Fatalf("TraefikService = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

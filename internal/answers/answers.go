@@ -1095,6 +1095,10 @@ func oneOf(field, value string, allowed ...string) error {
 
 var unitTypes = map[string]bool{"service": true, "socket": true, "device": true, "mount": true, "automount": true, "swap": true, "target": true, "path": true, "timer": true, "slice": true, "scope": true}
 
+func ValidServiceName(v string) bool {
+	return serviceName(v)
+}
+
 func serviceName(v string) bool {
 	if !serviceNameRe.MatchString(v) {
 		return false
