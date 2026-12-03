@@ -577,3 +577,52 @@ func TestBouncerMiddlewareHostIsValidYAML(t *testing.T) {
 		})
 	}
 }
+
+func TestBouncerMiddlewareKeyIsValidYAML(t *testing.T) {
+	cases := []struct {
+		key   string
+		plain bool
+	}{
+		{"0123456789abcdef0123456789abcdef", true},
+		{"crowdsec-api-key-PLACEHOLDER", true},
+		{"abc: def # ghi", false},
+		{"k#ey:x", false},
+		{"key\" injected: true", false},
+		{"line\nCrowdsecMode: none", false},
+		{"12345678", false},
+		{"1e5", false},
+		{"true", false},
+		{"null", false},
+	}
+	for _, c := range cases {
+		t.Run(c.key, func(t *testing.T) {
+			a := bouncerAnswers(t, answers.ModeTMNative)
+			a.CrowdSec.Mode = answers.CrowdSecConnect
+			a.CrowdSec.LAPIURL = "http://crowdsec:8080"
+			a.CrowdSec.MachineID = "tm-box"
+			a.SetSecret(answers.SecretCrowdSecMachinePassword, "p")
+			a.SetSecret(answers.SecretCrowdSecAPIKey, c.key)
+			a.Finalize()
+			plan := Bouncer(a, StaticFrom(a.Mounts.StaticConfigPath, []byte("api:\n  dashboard: true\n")))
+			snippet := MiddlewareYAML(a, plan)
+			var doc map[string]any
+			if err := yaml.Unmarshal([]byte(snippet), &doc); err != nil {
+				t.Fatalf("snippet is not valid YAML: %v\n%s", err, snippet)
+			}
+			h, _ := doc["http"].(map[string]any)
+			mws, _ := h["middlewares"].(map[string]any)
+			mw, _ := mws[BouncerMiddleware].(map[string]any)
+			pl, _ := mw["plugin"].(map[string]any)
+			cfg, _ := pl[plan.Alias].(map[string]any)
+			if got := cfg["CrowdsecLapiKey"]; got != c.key {
+				t.Fatalf("CrowdsecLapiKey = %#v, want %q\n%s", got, c.key, snippet)
+			}
+			if cfg["CrowdsecMode"] != bouncerCrowdSecMode || len(cfg) != 5 {
+				t.Fatalf("other fields changed: %#v\n%s", cfg, snippet)
+			}
+			if c.plain != strings.Contains(snippet, "CrowdsecLapiKey: "+c.key+"\n") {
+				t.Fatalf("plain = %v not kept:\n%s", c.plain, snippet)
+			}
+		})
+	}
+}
