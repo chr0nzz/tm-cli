@@ -3,10 +3,12 @@ package host
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"os/user"
@@ -189,8 +191,35 @@ func installDockerScript(ctx context.Context) error {
 	return nil
 }
 
+var (
+	maxScript int64 = 16 << 20
+	fetchTLS  *tls.Config
+)
+
+func httpsURL(raw string) error {
+	u, err := neturl.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return fmt.Errorf("tm only downloads over HTTPS, refusing %s", raw)
+	}
+	return nil
+}
+
 func fetch(ctx context.Context, url string) ([]byte, error) {
-	client := &http.Client{Timeout: 60 * time.Second}
+	if err := httpsURL(url); err != nil {
+		return nil, err
+	}
+	client := &http.Client{
+		Timeout: 60 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("too many redirects")
+			}
+			return httpsURL(req.URL.String())
+		},
+	}
+	if fetchTLS != nil {
+		client.Transport = &http.Transport{TLSClientConfig: fetchTLS}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -203,9 +232,12 @@ func fetch(ctx context.Context, url string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("download %s: %s", url, resp.Status)
 	}
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxScript+1))
 	if err != nil {
 		return nil, fmt.Errorf("download %s: %w", url, err)
+	}
+	if int64(len(data)) > maxScript {
+		return nil, fmt.Errorf("download %s: more than the %d bytes tm accepts", url, maxScript)
 	}
 	return data, nil
 }

@@ -97,12 +97,15 @@ type release struct {
 
 func StableReleases(ctx context.Context, repo string) ([]string, error) {
 	url := fmt.Sprintf("%s/repos/%s/releases?per_page=100", APIURL, repo)
+	if err := requireHTTPS(url); err != nil {
+		return nil, err
+	}
 	req, err := newRequest(ctx, http.MethodGet, url)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	client := &http.Client{Timeout: timeout, Transport: transport()}
+	client := &http.Client{Timeout: timeout, Transport: transport(), CheckRedirect: httpsRedirects}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch %s: %w", url, err)

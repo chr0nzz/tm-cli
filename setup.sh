@@ -51,10 +51,18 @@ asset_url() {
 }
 
 fetch() {
+  case "$1" in
+    https://*) ;;
+    *) die "refusing to download over plain HTTP: $1" ;;
+  esac
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$1" -o "$2"
+    curl -fsSL --proto '=https' --proto-redir '=https' --max-filesize 536870912 "$1" -o "$2"
   elif command -v wget >/dev/null 2>&1; then
-    wget -q "$1" -O "$2"
+    if wget --help 2>&1 | grep -q -- '--https-only'; then
+      wget -q --https-only "$1" -O "$2"
+    else
+      die "this wget cannot refuse plain HTTP redirects: install curl and run this again"
+    fi
   else
     die "curl or wget is required"
   fi
