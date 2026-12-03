@@ -32,6 +32,13 @@ func DockerCommand(ctx context.Context, args ...string) *exec.Cmd {
 	return Command(ctx, "docker", args...)
 }
 
+func DockerQuery(ctx context.Context, args ...string) *exec.Cmd {
+	if dockerSudo {
+		return PrivilegedQuery(ctx, "docker", args...)
+	}
+	return Command(ctx, "docker", args...)
+}
+
 func DockerRunsWithSudo() bool {
 	if !DockerInstalled() || IsRoot() || !HasCommand("sudo") {
 		return false

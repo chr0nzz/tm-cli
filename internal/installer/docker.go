@@ -60,6 +60,14 @@ func (in *Installer) composeCmd(ctx context.Context, dir string, args ...string)
 	return cmd
 }
 
+func (in *Installer) composeQuery(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	cmd := in.composeCmd(ctx, dir, args...)
+	if len(cmd.Args) > 0 && cmd.Args[0] == "sudo" {
+		cmd.Args = append([]string{"sudo", "-n"}, cmd.Args[1:]...)
+	}
+	return cmd
+}
+
 func (in *Installer) compose(ctx context.Context, dir string, args ...string) error {
 	return host.Run(in.composeCmd(ctx, dir, args...))
 }

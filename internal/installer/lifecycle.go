@@ -67,6 +67,9 @@ func (in *Installer) Status(ctx context.Context, st *state.State) error {
 	}
 	u.KV("Channel", channelLabel(&st.Answers))
 	u.KV("State file", ui.MutedStyle.Render(st.Path))
+	if st.BuildPending && st.Mode.IsSystemd() {
+		u.KV("Build", ui.WarnStyle.Render("unfinished")+"  "+ui.MutedStyle.Render("the last update stopped before its build finished, tm update builds and restarts it"))
+	}
 	in.PrintComponents(ctx, st, false)
 	u.Heading("Services")
 	running := true
