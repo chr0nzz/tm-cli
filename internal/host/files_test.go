@@ -88,3 +88,28 @@ func TestChmodNewDirOnlyTouchesTheNewDirectory(t *testing.T) {
 	withAccounts(t, os.Geteuid()+1)
 	refuse(victim, victim)
 }
+
+func TestCompareDebVersions(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"1.6.4", "1.6.4", 0},
+		{"1.6.10", "1.6.9", 1},
+		{"1.6.4~rc1", "1.6.4", -1},
+		{"1.6.4-1~bpo12+1", "1.6.4-1", -1},
+		{"1:1.0", "2.0", 1},
+		{"1.0-2", "1.0-10", -1},
+		{"1.0a", "1.0", 1},
+		{"1.0+b1", "1.0", 1},
+		{"0001.2", "1.2", 0},
+	}
+	for _, c := range cases {
+		if got := CompareDebVersions(c.a, c.b); got != c.want {
+			t.Errorf("%s vs %s: %d, want %d", c.a, c.b, got, c.want)
+		}
+		if got := CompareDebVersions(c.b, c.a); got != -c.want {
+			t.Errorf("%s vs %s: %d, want %d", c.b, c.a, got, -c.want)
+		}
+	}
+}
