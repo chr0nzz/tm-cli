@@ -168,7 +168,8 @@ func TestPlanTraefik(t *testing.T) {
 		{"pin minor line", "v4.0.0", "v3.8.0", "v3.8", false, "v3.8.2", "", false},
 		{"pin exact older", "v4.0.0", "v3.9.1", "v3.8.0", false, "v3.8.0", "", false},
 		{"pin matches", "v4.0.0", "v3.8.2", "v3.8", false, "v3.8.2", "", true},
-		{"unknown current", "v3.9.1", "", "", false, "v3.9.1", "", false},
+		{"unknown current allowed with --major", "v4.0.0", "", "", true, "v4.0.0", "", false},
+		{"unknown current with a pin", "v4.0.0", "", "v3.8", false, "v3.8.2", "", false},
 		{"newer than latest", "v3.9.1", "v3.10.0", "", false, "v3.9.1", "", true},
 	}
 	for _, c := range cases {
@@ -180,6 +181,26 @@ func TestPlanTraefik(t *testing.T) {
 		if p.Target != c.target || p.Held != c.held || p.UpToDate != c.upToDate {
 			t.Errorf("%s: got target %s held %q upToDate %v, want %s %q %v", c.name, p.Target, p.Held, p.UpToDate, c.target, c.held, c.upToDate)
 		}
+	}
+}
+
+func TestPlanTraefikRefusesAnUnknownVersion(t *testing.T) {
+	f := newFakeHost(t)
+	releases("v4.0.0", "v4.0.0", "v3.9.1")
+	if _, err := planTraefik(context.Background(), "", "", false); !errors.Is(err, errTraefikUnknown) {
+		t.Fatalf("want a refusal, got %v", err)
+	}
+	f.outputs = func(string) (string, error) { return "", errors.New("no version") }
+	bin := "/usr/local/bin/traefik"
+	f.existing[bin] = true
+	st := agentBinaryState(t)
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{})}
+	err := in.UpdateTraefikBinary(context.Background(), st, &state.NativeTraefik{Binary: bin, Unit: "traefik", Adopted: true}, false)
+	if !errors.Is(err, errTraefikUnknown) || !strings.Contains(err.Error(), "--major") {
+		t.Fatalf("want a refusal naming --major, got %v", err)
+	}
+	if len(f.ran) != 0 {
+		t.Fatalf("nothing may run, ran %v", f.ran)
 	}
 }
 
