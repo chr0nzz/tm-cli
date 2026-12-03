@@ -49,3 +49,60 @@ func TestStoredComposeCommandIsNeverRunAsGiven(t *testing.T) {
 		t.Fatal("the stored command ran")
 	}
 }
+
+func TestComposeUsesTheOverrideFile(t *testing.T) {
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\necho \"$*\" >> "+log+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cases := []struct {
+		name  string
+		setup func(dir string)
+		want  string
+		fails string
+	}{
+		{"none", func(string) {}, "compose -f DIR/docker-compose.yml pull", ""},
+		{"override", func(dir string) {
+			_ = os.WriteFile(filepath.Join(dir, "docker-compose.override.yml"), []byte("services: {}\n"), 0o644)
+		}, "compose -f DIR/docker-compose.yml -f DIR/docker-compose.override.yml pull", ""},
+		{"compose override first", func(dir string) {
+			_ = os.WriteFile(filepath.Join(dir, "docker-compose.override.yml"), []byte("services: {}\n"), 0o644)
+			_ = os.WriteFile(filepath.Join(dir, "compose.override.yml"), []byte("services: {}\n"), 0o644)
+		}, "compose -f DIR/docker-compose.yml -f DIR/compose.override.yml pull", ""},
+		{"writable by others", func(dir string) {
+			p := filepath.Join(dir, "docker-compose.override.yml")
+			_ = os.WriteFile(p, []byte("services: {}\n"), 0o644)
+			_ = os.Chmod(p, 0o666)
+		}, "", "can be changed by other users"},
+		{"symbolic link", func(dir string) {
+			p := filepath.Join(dir, "elsewhere.yml")
+			_ = os.WriteFile(p, []byte("services: {}\n"), 0o644)
+			_ = os.Symlink(p, filepath.Join(dir, "docker-compose.override.yml"))
+		}, "", "not a regular file"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_ = os.Remove(log)
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte("services: {}\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			c.setup(dir)
+			in := &Installer{UI: ui.NewPlain(&bytes.Buffer{}), Compose: []string{"docker", "compose"}}
+			err := in.compose(context.Background(), dir, "pull")
+			data, _ := os.ReadFile(log)
+			got := strings.ReplaceAll(strings.TrimSpace(string(data)), dir, "DIR")
+			if c.fails != "" {
+				if err == nil || !strings.Contains(err.Error(), c.fails) || got != "" {
+					t.Fatalf("want a refusal with %q and nothing run, got %v, ran %q", c.fails, err, got)
+				}
+				return
+			}
+			if err != nil || got != c.want {
+				t.Fatalf("ran %q (%v), want %q", got, err, c.want)
+			}
+		})
+	}
+}
