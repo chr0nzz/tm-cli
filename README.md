@@ -78,7 +78,8 @@ Commands find the install from `--dir` or `TM_DIR`, then the current directory, 
 
 | Mode | Menu | Installs |
 |---|---|---|
-| `full` | Traefik + Traefik Manager (full stack) | Traefik and Traefik Manager via Docker Compose |
+| `full` | Traefik + Traefik Manager (full stack), Docker | Traefik and Traefik Manager via Docker Compose |
+| `full-native` | Traefik + Traefik Manager (full stack), Linux service (systemd) | Traefik binary and Traefik Manager as systemd services, no Docker |
 | `tm-docker` | Traefik Manager only, Docker | Traefik Manager container next to an existing Traefik |
 | `tm-native` | Traefik Manager only, Linux service (systemd) | Traefik Manager as a systemd service, no Docker |
 | `agent-docker` | Traefik Manager Agent, Docker - Agent only | Agent container next to an existing Traefik |
@@ -133,7 +134,7 @@ Flags on `tm install`:
 
 | Flag | Effect |
 |---|---|
-| `--mode` | `full`, `tm-docker`, `tm-native`, `agent-docker`, `agent-docker-traefik`, `agent-binary`, `agent` |
+| `--mode` | `full`, `full-native`, `tm-docker`, `tm-native`, `agent-docker`, `agent-docker-traefik`, `agent-binary`, `agent` |
 | `--dir` | Install directory (Docker modes) |
 | `--yes` | Assumes yes for confirmations, including installing Docker, and skips the firewall pause |
 | `--api-key` | Agent API key (`TMA_API_KEY`) |
