@@ -839,7 +839,7 @@ func ValidDockerHost(v string) error {
 }
 
 func yamlPlainSafe(field, value string) error {
-	if strings.Contains(value, " #") || strings.Contains(value, "\t#") {
+	if strings.Contains(value, " #") {
 		return fmt.Errorf("%s cannot contain a space followed by #", field)
 	}
 	if strings.Contains(value, "${") {
