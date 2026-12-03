@@ -546,6 +546,7 @@ func TestUpdateTraefikBinaryRollsBackAfterAnInterrupt(t *testing.T) {
 			traefikReadyTimeout = 5 * time.Second
 			releases("v3.9.1", "v3.9.1", "v3.8.0")
 			var healthy atomic.Bool
+			healthy.Store(true)
 			srv := pingServer(&healthy)
 			defer srv.Close()
 			bin := "/usr/local/bin/traefik"
