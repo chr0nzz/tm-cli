@@ -717,3 +717,29 @@ func TestInstallRefusesARouteTmDidNotWrite(t *testing.T) {
 		t.Fatal("the route was replaced")
 	}
 }
+
+func TestBackupOfAMissingFileIsSkipped(t *testing.T) {
+	a := answers.Defaults(answers.ModeTMDocker)
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{})}
+	if err := in.backup(a, filepath.Join(t.TempDir(), "gone.yml")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAMissingTrackedFileIsWrittenWithoutAsking(t *testing.T) {
+	dir := t.TempDir()
+	gone := filepath.Join(dir, "traefik-manager.yml")
+	if askOverwrite(true, gone) {
+		t.Fatal("a deleted file must be written again without asking")
+	}
+	kept := filepath.Join(dir, "kept.yml")
+	if err := os.WriteFile(kept, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !askOverwrite(true, kept) {
+		t.Fatal("a changed file must still be confirmed")
+	}
+	if askOverwrite(false, kept) {
+		t.Fatal("an unchanged file needs no question")
+	}
+}
