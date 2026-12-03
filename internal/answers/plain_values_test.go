@@ -21,8 +21,8 @@ func TestDockerHostAcceptsRealValues(t *testing.T) {
 		"tcp://docker-proxy.lan:2376",
 		"tcp://[::1]:2375",
 		"tcp://[fd00::5]:65535",
-		"unix:///var/run/docker.sock",
-		"unix:///run/user/1000/docker.sock",
+		"tcp://socket_proxy:2375",
+		"tcp://my_proxy.lan_x:2375",
 	} {
 		a := proxyAgent()
 		a.Restart.DockerHost = v
@@ -169,7 +169,7 @@ func TestPathsRefuseCommentsAndInterpolation(t *testing.T) {
 			t.Errorf("tm-native config.dir %q must be refused", v)
 		}
 	}
-	for _, v := range []string{"/etc/traefik/dynamic", "/etc/traefik/my#dir", "/srv/traefik conf/dyn", "/opt/$data"} {
+	for _, v := range []string{"/etc/traefik/dynamic", "/etc/traefik/my#dir", "/srv/traefik conf/dyn"} {
 		a := Defaults(ModeTMNative)
 		a.Config.Layout = LayoutDirectory
 		a.Config.Dir = v
@@ -199,5 +199,55 @@ func TestDNSVarsRefuseCommentsAndInterpolation(t *testing.T) {
 		if err := a.Validate(); err != nil {
 			t.Errorf("tls.vars value %q: %v", v, err)
 		}
+	}
+}
+
+func TestDockerHostRefusesUnixSocket(t *testing.T) {
+	for _, v := range []string{"unix:///var/run/docker.sock", "unix:///run/user/1000/docker.sock"} {
+		a := proxyAgent()
+		a.Restart.DockerHost = v
+		err := a.Validate()
+		if err == nil || !strings.Contains(err.Error(), "use restart.method: socket for the local Docker socket") {
+			t.Errorf("%q: err = %v", v, err)
+		}
+	}
+}
+
+func TestDockerHostUnderscoreEdges(t *testing.T) {
+	for _, v := range []string{"tcp://_:2375", "tcp://socket_proxy_:2375", "tcp://a_b:2375"} {
+		if err := ValidDockerHost(v); err != nil {
+			t.Errorf("%q: %v", v, err)
+		}
+	}
+	for _, v := range []string{"tcp://-x:2375", "tcp://x-:2375", "tcp://.x:2375", "tcp://x$y:2375"} {
+		if err := ValidDockerHost(v); err == nil {
+			t.Errorf("expected %q to be refused", v)
+		}
+	}
+}
+
+func TestPathsRefuseDollar(t *testing.T) {
+	for _, v := range []string{"/opt/$HOME/tm", "/opt/tm$x", "/opt/$1", "/opt/$$x", "/opt/tm$", "/opt/$data"} {
+		a := Defaults(ModeTMDocker)
+		a.Access.ViaTraefik = false
+		a.Dir = v
+		a.Finalize()
+		if err := a.Validate(); err == nil || !strings.Contains(err.Error(), "dir cannot contain $") {
+			t.Errorf("%q: err = %v", v, err)
+		}
+		n := Defaults(ModeTMNative)
+		n.Config.Layout = LayoutDirectory
+		n.Config.Dir = v
+		n.Finalize()
+		if err := n.Validate(); err == nil || !strings.Contains(err.Error(), "config.dir cannot contain $") {
+			t.Errorf("tm-native %q: err = %v", v, err)
+		}
+	}
+	a := Defaults(ModeTMDocker)
+	a.Access.ViaTraefik = false
+	a.Dir = "/opt/traefik-manager"
+	a.Finalize()
+	if err := a.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }
