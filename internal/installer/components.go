@@ -472,8 +472,10 @@ func (in *Installer) healthCheckFor(ctx context.Context, t *state.NativeTraefik)
 	if d, err := detectTraefik(t.Unit); err == nil && d.Binary == t.Binary && d.PingURL != t.PingURL {
 		if d.PingURL == "" {
 			in.UI.Info("Traefik no longer has a ping endpoint, tm checks that " + t.Unit + " stays active instead")
-		} else {
+		} else if loopbackURL(d.PingURL) {
 			in.UI.Info("Traefik answers ping on " + d.PingURL + " now, tm uses that")
+		} else {
+			in.UI.Info("Traefik answers ping on " + d.PingURL + " now, which is not on this host, so tm checks that " + t.Unit + " stays active instead")
 		}
 		t.PingURL = d.PingURL
 	}

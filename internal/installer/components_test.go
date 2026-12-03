@@ -1158,3 +1158,31 @@ func TestRollbackChecksFoldersAndTheKeptCopy(t *testing.T) {
 		}
 	}
 }
+
+func TestAdoptedHealthCheckNeverProbesAnotherHost(t *testing.T) {
+	newFakeHost(t)
+	remote := "http://192.0.2.1:8080/ping"
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, moved := range []bool{false, true} {
+		stored := remote
+		if moved {
+			stored = "http://127.0.0.1:1/ping"
+			detectTraefik = func(string) (*state.NativeTraefik, error) {
+				return &state.NativeTraefik{Binary: "/opt/traefik/traefik", Unit: "traefik", PingURL: remote, Adopted: true}, nil
+			}
+		}
+		var out bytes.Buffer
+		tr := &state.NativeTraefik{Binary: "/opt/traefik/traefik", Unit: "traefik", PingURL: stored, Adopted: true}
+		got := (&Installer{UI: ui.NewPlain(&out)}).healthCheckFor(ctx, tr)
+		if got != tr || got.PingURL != remote {
+			t.Fatalf("moved=%v: a ping off this host is never probed, got %+v", moved, got)
+		}
+		if strings.Contains(out.String(), "does not answer") || strings.Contains(out.String(), "tm uses that") {
+			t.Fatalf("moved=%v: output %q", moved, out.String())
+		}
+		if moved && !strings.Contains(out.String(), "not on this host, so tm checks that traefik stays active instead") {
+			t.Fatalf("expected the unit check message, got %q", out.String())
+		}
+	}
+}
