@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/chr0nzz/tm-cli/internal/host"
+	"golang.org/x/sys/unix"
 )
 
 var ErrLocked = errors.New("another tm run is working on this install")
@@ -42,10 +43,16 @@ func (e *LockedError) Error() string {
 
 func (e *LockedError) Unwrap() error { return ErrLocked }
 
-type Lock struct{ f *os.File }
+type Lock struct {
+	f       *os.File
+	restore string
+}
 
 func (l *Lock) Unlock() {
 	if l != nil && l.f != nil {
+		if l.restore != "" {
+			_ = lockRestoreOwner(l.restore)
+		}
 		l.f.Close()
 		l.f = nil
 	}
@@ -60,6 +67,14 @@ var (
 	runLockPrivilege = func(name string, args ...string) error {
 		return host.Run(host.Privileged(context.Background(), name, args...))
 	}
+	lockRestoreOwner = func(path string) error {
+		if !host.HasCommand("sudo") {
+			return nil
+		}
+		return host.Run(host.Command(context.Background(), "sudo", "-n", "chown", "-h", "--", "0:0", path))
+	}
+	lockChown      = func(f *os.File, uid, gid int) error { return f.Chown(uid, gid) }
+	lockBeforeOpen = func(string) {}
 )
 
 type lockDirInfo struct {
@@ -73,13 +88,15 @@ func LockFor(statePath string) (*Lock, error) {
 	if err := mkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("create %s: %w", dir, err)
 	}
-	info, err := statLockDir(dir)
+	d, info, err := openLockDir(dir)
 	if err != nil {
 		return nil, err
 	}
+	defer d.Close()
 	path := filepath.Join(dir, lockName)
 	for range 5 {
-		f, err := openLockFile(path, info)
+		lockBeforeOpen(dir)
+		f, handed, err := openLockFile(d, path, info)
 		if err != nil {
 			return nil, err
 		}
@@ -91,51 +108,71 @@ func LockFor(statePath string) (*Lock, error) {
 			}
 			return nil, fmt.Errorf("lock %s: %w", path, err)
 		}
-		if samePath(f, path) {
-			return &Lock{f: f}, nil
+		if sameEntry(d, f) {
+			l := &Lock{f: f}
+			if handed {
+				l.restore = path
+			}
+			return l, nil
 		}
 		f.Close()
 	}
 	return nil, fmt.Errorf("lock %s: the file keeps changing", path)
 }
 
-func statLockDir(dir string) (lockDirInfo, error) {
-	fi, err := os.Lstat(dir)
+func openLockDir(dir string) (*os.File, lockDirInfo, error) {
+	d, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		return lockDirInfo{}, err
+		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) {
+			return nil, lockDirInfo{}, fmt.Errorf("%s is not a real directory", dir)
+		}
+		return nil, lockDirInfo{}, err
+	}
+	fi, err := d.Stat()
+	if err != nil {
+		d.Close()
+		return nil, lockDirInfo{}, err
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok || !fi.IsDir() {
-		return lockDirInfo{}, fmt.Errorf("%s is not a real directory", dir)
+		d.Close()
+		return nil, lockDirInfo{}, fmt.Errorf("%s is not a real directory", dir)
 	}
-	return lockDirInfo{owner: st.Uid, gid: st.Gid, root: st.Uid == 0 && fi.Mode().Perm()&0o022 == 0}, nil
+	return d, dirInfo(st.Uid, st.Gid, fi.Mode().Perm()), nil
 }
 
-func openLockFile(path string, dir lockDirInfo) (*os.File, error) {
+func dirInfo(uid, gid uint32, perm os.FileMode) lockDirInfo {
+	return lockDirInfo{owner: uid, gid: gid, root: uid == 0 && perm&0o022 == 0}
+}
+
+func openLockFile(d *os.File, path string, dir lockDirInfo) (*os.File, bool, error) {
 	euid := uint32(lockEUID())
+	handed := false
 	if euid != 0 && lockPrivileged(filepath.Dir(path)) {
 		if !dir.root {
-			return nil, fmt.Errorf("%s belongs to another user: run tm as its owner", filepath.Dir(path))
+			return nil, false, fmt.Errorf("%s belongs to another user: run tm as its owner", filepath.Dir(path))
 		}
-		if err := prepareLockAsUser(path, euid); err != nil {
-			return nil, err
+		if err := prepareLockAsUser(d, path, euid); err != nil {
+			return nil, false, err
 		}
+		handed = true
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	fd, err := unix.Openat(int(d.Fd()), lockName, unix.O_RDONLY|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) {
-			return nil, fmt.Errorf("%s is a symbolic link: remove it and run tm again", path)
+			return nil, false, fmt.Errorf("%s is a symbolic link: remove it and run tm again", path)
 		}
 		if errors.Is(err, os.ErrPermission) {
-			return nil, fmt.Errorf("cannot open %s: run tm as the user that owns the install, or with sudo", path)
+			return nil, false, fmt.Errorf("cannot open %s: run tm as the user that owns the install, or with sudo", path)
 		}
-		return nil, fmt.Errorf("open %s: %w", path, err)
+		return nil, false, fmt.Errorf("open %s: %w", path, err)
 	}
+	f := os.NewFile(uintptr(fd), path)
 	if err := checkLockFile(f, path, euid, dir); err != nil {
 		f.Close()
-		return nil, err
+		return nil, false, err
 	}
-	return f, nil
+	return f, handed, nil
 }
 
 func checkLockFile(f *os.File, path string, euid uint32, dir lockDirInfo) error {
@@ -150,18 +187,21 @@ func checkLockFile(f *os.File, path string, euid uint32, dir lockDirInfo) error 
 	if fi.Mode().Perm()&0o077 != 0 {
 		return fmt.Errorf("%s can be opened by other users: remove it and run tm again", path)
 	}
-	owner := st.Uid
+	return fixLockOwner(f, path, st.Uid, euid, dir)
+}
+
+func fixLockOwner(f *os.File, path string, owner, euid uint32, dir lockDirInfo) error {
 	if !lockOwnerAllowed(owner, euid, dir.owner) {
 		if euid != 0 || !dir.root {
 			return fmt.Errorf("%s belongs to uid %d, not to root or the owner of the install: remove it and run tm again", path, owner)
 		}
 		owner = 0
-		if err := f.Chown(0, 0); err != nil {
+		if err := lockChown(f, 0, 0); err != nil {
 			return err
 		}
 	}
 	if euid == 0 && owner == 0 && dir.owner != 0 {
-		return f.Chown(int(dir.owner), int(dir.gid))
+		return lockChown(f, int(dir.owner), int(dir.gid))
 	}
 	return nil
 }
@@ -170,12 +210,19 @@ func lockOwnerAllowed(owner, euid, dirOwner uint32) bool {
 	return owner == 0 || owner == euid || owner == dirOwner
 }
 
-func prepareLockAsUser(path string, euid uint32) error {
+func statAt(d *os.File, name string) (*unix.Stat_t, error) {
+	var st unix.Stat_t
+	if err := unix.Fstatat(int(d.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return nil, &os.PathError{Op: "lstat", Path: name, Err: err}
+	}
+	return &st, nil
+}
+
+func prepareLockAsUser(d *os.File, path string, euid uint32) error {
 	group := host.ID(uint32(lockEGID()))
-	fi, err := os.Lstat(path)
+	st, err := statAt(d, lockName)
 	if err == nil {
-		st, ok := fi.Sys().(*syscall.Stat_t)
-		if !ok || !fi.Mode().IsRegular() || st.Nlink != 1 {
+		if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 {
 			return fmt.Errorf("%s is not a plain file: remove it and run tm again", path)
 		}
 		if st.Uid == euid {
@@ -199,23 +246,27 @@ func prepareLockAsUser(path string, euid uint32) error {
 		return err
 	}
 	if linkErr != nil {
-		if _, err := os.Lstat(path); err != nil {
+		if _, err := statAt(d, lockName); err != nil {
 			return fmt.Errorf("create %s: %w", path, linkErr)
 		}
 	}
 	return nil
 }
 
-func samePath(f *os.File, path string) bool {
+func sameEntry(d, f *os.File) bool {
 	a, err := f.Stat()
 	if err != nil {
 		return false
 	}
-	b, err := os.Lstat(path)
+	st, ok := a.Sys().(*syscall.Stat_t)
+	if !ok {
+		return false
+	}
+	b, err := statAt(d, lockName)
 	if err != nil {
 		return false
 	}
-	return os.SameFile(a, b)
+	return uint64(b.Dev) == uint64(st.Dev) && b.Ino == st.Ino
 }
 
 func lockHolder(f *os.File) (int, string) {
