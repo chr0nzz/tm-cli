@@ -527,10 +527,12 @@ func TestAdoptedTraefikHealthCheckFollowsThePing(t *testing.T) {
 		detected string
 		found    bool
 		stored   string
+		other    bool
 	}{
-		{"ping moved", "live", true, "dead"},
-		{"ping turned off", "", true, "dead"},
-		{"unit gone from detection", "", false, "dead"},
+		{"ping moved", "live", true, "dead", false},
+		{"ping turned off", "", true, "dead", false},
+		{"unit gone from detection", "", false, "dead", false},
+		{"unit runs another binary", "dead", true, "live", true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -564,7 +566,11 @@ func TestAdoptedTraefikHealthCheckFollowsThePing(t *testing.T) {
 				if !c.found {
 					return nil, state.ErrNotFound
 				}
-				return &state.NativeTraefik{Binary: bin, Unit: "traefik", PingURL: urls[c.detected], Adopted: true}, nil
+				found := bin
+				if c.other {
+					found = "/opt/other/traefik"
+				}
+				return &state.NativeTraefik{Binary: found, Unit: "traefik", PingURL: urls[c.detected], Adopted: true}, nil
 			}
 			st := agentBinaryState(t)
 			tr := &state.NativeTraefik{Binary: bin, Unit: "traefik", PingURL: urls[c.stored], Adopted: true}
@@ -575,8 +581,12 @@ func TestAdoptedTraefikHealthCheckFollowsThePing(t *testing.T) {
 			if f.index("cp -a "+bin+".prev "+bin+".new") >= 0 {
 				t.Fatal("rolled back")
 			}
-			if c.found && tr.PingURL != urls[c.detected] {
-				t.Fatalf("stored ping %q, want %q", tr.PingURL, urls[c.detected])
+			want := urls[c.stored]
+			if c.found && !c.other {
+				want = urls[c.detected]
+			}
+			if tr.PingURL != want {
+				t.Fatalf("stored ping %q, want %q", tr.PingURL, want)
 			}
 		})
 	}
