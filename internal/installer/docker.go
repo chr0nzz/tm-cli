@@ -41,6 +41,13 @@ func (in *Installer) installDocker(ctx context.Context, a *answers.Answers, out 
 	return nil
 }
 
+func (in *Installer) PrepareDir(ctx context.Context, a *answers.Answers) error {
+	if !a.Mode.IsDocker() {
+		return nil
+	}
+	return prepareDockerDir(ctx, a.Dir)
+}
+
 func prepareDockerDir(ctx context.Context, dir string) error {
 	if host.IsRoot() || !host.NeedsPrivilege(dir) {
 		return nil

@@ -150,23 +150,38 @@ func runInstall(f installFlags, dirFlag string) error {
 		_, err := inst.Install(ctx, a, installer.Options{DryRun: true, OutputDir: f.output})
 		return err
 	}
-	lock, err := state.LockFor(state.PathFor(a))
-	if err != nil {
-		return err
-	}
-	defer lock.Unlock()
 	existing, err := existingInstall(a, u)
 	if err != nil {
 		return err
 	}
 	if existing != nil {
-		_, err := handleExisting(ctx, u, inst, existing, a, tty, interactive, f.yes, false)
+		lock, err := lockInstall(existing)
+		if err != nil {
+			return err
+		}
+		defer lock.Unlock()
+		_, err = handleExisting(ctx, u, inst, existing, a, tty, interactive, f.yes, false)
 		return err
 	}
 	if a.Deployment == answers.DeploymentExternal && a.Mode.HasTraefik() {
 		wizard.FirewallNotice(u, a, !f.yes && interactive, tty)
 	}
 	if err := sudoPreflight(ctx, u, a); err != nil {
+		return err
+	}
+	if err := inst.PrepareDir(ctx, a); err != nil {
+		return err
+	}
+	lock, err := state.LockFor(state.PathFor(a))
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+	if existing, err = existingInstall(a, u); err != nil {
+		return err
+	}
+	if existing != nil {
+		_, err := handleExisting(ctx, u, inst, existing, a, tty, interactive, f.yes, false)
 		return err
 	}
 	st, err := inst.Install(ctx, a, installer.Options{})

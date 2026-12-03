@@ -36,14 +36,14 @@ func newReconfigureCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !ui.Interactive() {
-				return errors.New("reconfigure needs a terminal")
-			}
 			lock, err := lockInstall(st)
 			if err != nil {
 				return err
 			}
 			defer lock.Unlock()
+			if !ui.Interactive() {
+				return errors.New("reconfigure needs a terminal")
+			}
 			tty, err := ui.OpenTTY()
 			if err != nil {
 				return err
@@ -92,14 +92,14 @@ func newAddCmd() *cobra.Command {
 			default:
 				return fmt.Errorf("unknown component %q (available: crowdsec)", args[0])
 			}
-			if !ui.Interactive() {
-				return errors.New("add needs a terminal")
-			}
 			lock, err := lockInstall(st)
 			if err != nil {
 				return err
 			}
 			defer lock.Unlock()
+			if !ui.Interactive() {
+				return errors.New("add needs a terminal")
+			}
 			tty, err := ui.OpenTTY()
 			if err != nil {
 				return err
