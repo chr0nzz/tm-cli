@@ -268,8 +268,7 @@ func (in *Installer) updateApp(ctx context.Context, st *state.State) (bool, erro
 	case answers.ModeFullNative, answers.ModeTMNative:
 		return in.updateNative(ctx, st)
 	case answers.ModeAgentBinary:
-		err := in.updateAgentBinary(ctx)
-		return err == nil, err
+		return in.updateAgentBinary(ctx, st)
 	}
 	return false, nil
 }

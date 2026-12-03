@@ -58,7 +58,7 @@ curl -fsSL https://get-traefik.xyzlab.dev | bash -s -- --mode agent
 | `tm doctor` | Checks Docker, ports, DNS, `acme.json`, socket proxy settings, health endpoints, CrowdSec |
 | `tm uninstall` | Stops the services and removes the files tm wrote, keeping any you changed. `--purge` also removes configs, data and volumes. `--self` removes `tm` itself and leaves installs running |
 | `tm version` | Prints the version |
-| `tm self-update` | Updates `tm` itself (`--version` picks a release) |
+| `tm self-update` | Updates `tm` itself (`--version` picks a release). Never installs an older release, or replaces a development build, without `--force` |
 | `tm completion bash\|zsh\|fish` | Shell completion |
 
 Commands find the install from `--dir` or `TM_DIR`, then the current directory, then the installs `tm` already knows about.
@@ -187,6 +187,8 @@ A Linux service update builds as the user that owns the install directory and ru
 |---|---|
 | Directory tm gives to the service user | Does not exist yet, or already belongs to that user. No symbolic links in the path, parent directories owned by root and not writable by others |
 | Existing install directory | Empty, or a checkout of the Traefik Manager repository |
+
+An `agent-binary` app update installs the latest agent release only when it is newer than the version the running agent reports. When the agent does not answer, or with an older release, `tm update app --force` installs it anyway.
 
 A CrowdSec update upgrades only the `crowdsec` package (apt, dnf, yum, zypper), restarts it when the version changed and waits for `cscli lapi status`. On Arch, run `pacman -Syu` instead. A Docker image pinned to a tag in `docker-compose.yml` is pulled at that tag, and `tm update` says so.
 
