@@ -293,3 +293,41 @@ func TestChangingCommandsWaitForTheLock(t *testing.T) {
 		t.Fatalf("update after the lock was released: ran %v, %v", ran, err)
 	}
 }
+
+func TestSelfUpdateNeverMovesBackwards(t *testing.T) {
+	orig := latestTM
+	defer func() { latestTM = orig }()
+	latestTM = func(context.Context, string) (string, error) { return "v1.16.2", nil }
+	cases := []struct {
+		current, requested string
+		force              bool
+		target, fails      string
+	}{
+		{"1.16.1", "", false, "v1.16.2", ""},
+		{"1.16.2", "", false, "", ""},
+		{"1.17.0", "", false, "", ""},
+		{"1.16.10", "", false, "", ""},
+		{"1.16.2-4-gabc1234", "", false, "", ""},
+		{"1.16.2-4-gabc1234-dirty", "", false, "", ""},
+		{"1.16.1-4-gabc1234", "", false, "v1.16.2", ""},
+		{"dev", "", false, "", "development build"},
+		{"abc1234", "", false, "", "development build"},
+		{"dev", "", true, "v1.16.2", ""},
+		{"1.16.2", "1.16.0", false, "", "not newer"},
+		{"1.16.2", "v1.16.0", true, "v1.16.0", ""},
+		{"1.16.0", "1.16.1", false, "v1.16.1", ""},
+		{"1.16.0", "../x", false, "", "not a release version"},
+	}
+	for _, c := range cases {
+		p, err := planSelfUpdate(context.Background(), c.current, c.requested, c.force)
+		if c.fails != "" {
+			if err == nil || !strings.Contains(err.Error(), c.fails) {
+				t.Errorf("%s -> %q: want %q, got %+v %v", c.current, c.requested, c.fails, p, err)
+			}
+			continue
+		}
+		if err != nil || p.Target != c.target {
+			t.Errorf("%s -> %q force %v: got %q %v, want %q", c.current, c.requested, c.force, p.Target, err, c.target)
+		}
+	}
+}
