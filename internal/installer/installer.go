@@ -31,6 +31,7 @@ type Installer struct {
 	staticBackup    string
 	serviceUser     string
 	channel         string
+	Images          ImageChange
 }
 
 func New(u *ui.UI, version string) *Installer {

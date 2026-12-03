@@ -47,6 +47,7 @@ func newStatusCmd() *cobra.Command {
 func newUpdateCmd() *cobra.Command {
 	var channel string
 	var force bool
+	var imgFlags imageFlags
 	opts := installer.UpdateOptions{}
 	cmd := &cobra.Command{
 		Use:   "update [all|app|traefik|crowdsec]",
@@ -76,6 +77,17 @@ package. A Traefik or CrowdSec that tm did not install is brought under tm with 
 			if channel != "" && opts.Check {
 				return errors.New("--channel cannot be combined with --check")
 			}
+			images, err := imageChange(cmd, imgFlags)
+			if err != nil {
+				return err
+			}
+			images.Channel = channel
+			if (images.Registry != nil || images.Tag != nil) && opts.Check {
+				return errors.New("--registry and --image-tag cannot be combined with --check")
+			}
+			if (images.Registry != nil || images.Tag != nil) && opts.Component != installer.ComponentAll && opts.Component != installer.ComponentApp {
+				return errors.New("--registry and --image-tag apply to the app: run tm update app with them")
+			}
 			if channel != "" && opts.Component != installer.ComponentAll && opts.Component != installer.ComponentApp {
 				return errors.New("--channel applies to the app: run tm update --channel " + channel)
 			}
@@ -95,7 +107,14 @@ package. A Traefik or CrowdSec that tm did not install is brought under tm with 
 			}
 			inst := newInstaller(u, false)
 			inst.Force = force
-			if channel != "" {
+			if images.Registry != nil || images.Tag != nil {
+				if err := checkImageMode(images, st.Mode); err != nil {
+					return err
+				}
+				if err := inst.SwitchImages(ctx, st, images); err != nil {
+					return err
+				}
+			} else if channel != "" {
 				if err := inst.SwitchChannel(ctx, st, channel); err != nil {
 					return err
 				}
@@ -137,6 +156,7 @@ package. A Traefik or CrowdSec that tm did not install is brought under tm with 
 	cmd.Flags().BoolVar(&opts.Adopt, "adopt", false, "let tm manage a native Traefik or CrowdSec it did not install")
 	cmd.Flags().BoolVar(&opts.Hub, "hub", false, "also run cscli hub update and cscli hub upgrade")
 	_ = cmd.Flags().MarkHidden("channel")
+	addImageFlags(cmd, &imgFlags)
 	return cmd
 }
 

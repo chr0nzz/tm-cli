@@ -839,6 +839,9 @@ func (in *Installer) ComponentReports(ctx context.Context, st *state.State, allo
 			}
 			out = append(out, r)
 		}
+		if r, ok := customImageReport(st, images); ok {
+			out = append(out, r)
+		}
 		return out
 	}
 	if t := traefikRecord(st); t != nil {

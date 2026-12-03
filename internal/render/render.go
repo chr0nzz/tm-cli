@@ -57,6 +57,9 @@ func Render(in Input) (*Output, error) {
 	if a == nil {
 		return nil, errors.New("render: answers are required")
 	}
+	if err := a.ValidateImages(); err != nil {
+		return nil, err
+	}
 	plan := Bouncer(a, in.Static)
 	switch a.Mode {
 	case answers.ModeFull:
