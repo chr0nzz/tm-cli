@@ -50,7 +50,7 @@ curl -fsSL https://get-traefik.xyzlab.dev | bash -s -- --mode agent
 | `tm status` | Mode, directory, Traefik and CrowdSec versions, services (with the Traefik and CrowdSec units tm manages), URLs, health |
 | `tm update [app\|traefik\|crowdsec]` | Updates the install and the Traefik and CrowdSec tm manages, then restarts. Skips the rebuild when nothing changed, `--force` does it anyway. See [Updating](#updating) |
 | `tm logs [service]` | Follows the logs (`--no-follow`, `-n <lines>`) |
-| `tm restart`, `tm start`, `tm stop` | Whole install, or one service. On a Linux service or agent binary install, `tm restart` also restarts the Traefik and CrowdSec units tm manages, including adopted ones |
+| `tm restart`, `tm start`, `tm stop` | Whole install, or one service. On a Linux service or agent binary install, `tm restart` restarts the app, then the Traefik and CrowdSec units tm manages (including adopted ones), and reports every unit that failed. `--app-only` restarts just the app |
 | `tm password` | Prints the temporary password from the logs |
 | `tm password reset` | Asks for a new password and sets it (`--random`, `--stdin`, `--disable-otp`) |
 | `tm reconfigure [--section <id>]` | Re-runs the wizard pre-filled, regenerates tm-owned files, restarts (`--list` shows the sections) |

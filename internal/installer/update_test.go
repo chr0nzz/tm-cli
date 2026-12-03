@@ -539,10 +539,10 @@ func TestRestartAndStatusIncludeAdoptedUnits(t *testing.T) {
 		restart string
 		status  string
 	}{
-		{"tm-native with adopted units", answers.ModeTMNative, true, "restart crowdsec,restart proxy,restart traefik-manager", "proxy,crowdsec,traefik-manager"},
+		{"tm-native with adopted units", answers.ModeTMNative, true, "restart traefik-manager,restart proxy,restart crowdsec", "proxy,crowdsec,traefik-manager"},
 		{"tm-native alone", answers.ModeTMNative, false, "restart traefik-manager", "traefik-manager"},
-		{"agent binary with adopted units", answers.ModeAgentBinary, true, "restart crowdsec,restart proxy,restart tma", "proxy,crowdsec,tma"},
-		{"full-native", answers.ModeFullNative, false, "restart traefik,restart traefik-manager", "traefik,traefik-manager"},
+		{"agent binary with adopted units", answers.ModeAgentBinary, true, "restart tma,restart proxy,restart crowdsec", "proxy,crowdsec,tma"},
+		{"full-native", answers.ModeFullNative, false, "restart traefik-manager,restart traefik", "traefik,traefik-manager"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -660,5 +660,75 @@ func TestCheckAndStatusMentionAnUnfinishedBuild(t *testing.T) {
 		if got := strings.Count(out.String(), "build finished"); got != map[bool]int{true: 2, false: 0}[pending] {
 			t.Fatalf("pending %v: mentioned %d times:\n%s", pending, got, out.String())
 		}
+	}
+}
+
+func TestRestartKeepsGoingAndJoinsErrors(t *testing.T) {
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	scripts := map[string]string{
+		"sudo":      "#!/bin/sh\nexec \"$@\"\n",
+		"systemctl": "#!/bin/sh\necho \"$*\" >> " + log + "\ncase \"$2\" in traefik-manager|crowdsec) exit 1 ;; esac\n",
+	}
+	for name, body := range scripts {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	a := answers.Defaults(answers.ModeTMNative)
+	a.Finalize()
+	st := state.New(a, "test", "")
+	st.Traefik = &state.NativeTraefik{Binary: "/opt/traefik/traefik", Unit: "proxy", Adopted: true}
+	st.CrowdSec = &state.NativeCrowdSec{Unit: "crowdsec", Package: "crowdsec", Adopted: true}
+	err := quiet().Control(context.Background(), st, "restart", "")
+	if err == nil {
+		t.Fatal("restart reported no error")
+	}
+	for _, unit := range []string{"traefik-manager", "crowdsec"} {
+		if !strings.Contains(err.Error(), unit) {
+			t.Fatalf("error %q does not name %s", err, unit)
+		}
+	}
+	if strings.Contains(err.Error(), "proxy") {
+		t.Fatalf("error %q names the unit that restarted", err)
+	}
+	data, _ := os.ReadFile(log)
+	if got := strings.ReplaceAll(strings.TrimSpace(string(data)), "\n", ","); got != "restart traefik-manager,restart proxy,restart crowdsec" {
+		t.Fatalf("restart ran %q", got)
+	}
+}
+
+func TestRestartAppOnly(t *testing.T) {
+	for _, mode := range []answers.Mode{answers.ModeTMNative, answers.ModeFullNative} {
+		t.Run(string(mode), func(t *testing.T) {
+			log := fakeSystemctl(t)
+			a := answers.Defaults(mode)
+			a.Finalize()
+			st := state.New(a, "test", "")
+			st.Traefik = &state.NativeTraefik{Binary: "/opt/traefik/traefik", Unit: "proxy", Adopted: true}
+			st.CrowdSec = &state.NativeCrowdSec{Unit: "crowdsec", Package: "crowdsec", Adopted: true}
+			in := quiet()
+			in.AppOnly = true
+			if err := in.Control(context.Background(), st, "restart", ""); err != nil {
+				t.Fatal(err)
+			}
+			data, _ := os.ReadFile(log)
+			if got := strings.TrimSpace(string(data)); got != "restart traefik-manager" {
+				t.Fatalf("restart ran %q", got)
+			}
+		})
+	}
+}
+
+func TestRestartAppOnlyRefusedOnDocker(t *testing.T) {
+	a := answers.Defaults(answers.ModeFull)
+	a.Finalize()
+	st := state.New(a, t.TempDir(), "")
+	in := quiet()
+	in.AppOnly = true
+	err := in.Control(context.Background(), st, "restart", "")
+	if err == nil || !strings.Contains(err.Error(), "--app-only") {
+		t.Fatalf("got %v", err)
 	}
 }

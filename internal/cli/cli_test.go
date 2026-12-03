@@ -365,3 +365,15 @@ func TestInterruptedUpdateSavesAndExits130(t *testing.T) {
 		t.Fatalf("state not saved: %v %+v", err, got)
 	}
 }
+
+func TestAppOnlyFlag(t *testing.T) {
+	_, err := run(t, "restart", "--app-only", "traefik")
+	if err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+		t.Fatalf("expected a refusal, got %v", err)
+	}
+	for _, action := range []string{"start", "stop"} {
+		if _, err := run(t, action, "--app-only"); err == nil || !strings.Contains(err.Error(), "unknown flag") {
+			t.Fatalf("%s accepted --app-only: %v", action, err)
+		}
+	}
+}

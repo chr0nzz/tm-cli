@@ -22,6 +22,7 @@ type Installer struct {
 	Compose         []string
 	Yes             bool
 	Force           bool
+	AppOnly         bool
 	AllowUnverified bool
 	Confirm         func(prompt string, def bool) (bool, error)
 	TempPassword    string
