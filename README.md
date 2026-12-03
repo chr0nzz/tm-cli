@@ -22,10 +22,10 @@ chmod +x setup.sh
 ./setup.sh
 ```
 
-The bootstrap is a 120-line POSIX sh script that:
+The bootstrap is a short POSIX sh script that:
 
 - Checks the OS is Linux and maps the architecture (amd64, arm64, armv7)
-- Downloads `tm-linux-<arch>` and `SHA256SUMS` from the GitHub release
+- Downloads `tm-linux-<arch>` and `SHA256SUMS` from the GitHub release, over HTTPS only (curl, or a wget that has `--https-only`)
 - Verifies the checksum
 - Installs `tm` to `/usr/local/bin` (sudo if needed, `~/.local/bin` without sudo)
 - Runs `tm install`, passing through any arguments
@@ -182,6 +182,8 @@ tm install --dry-run --answers answers.yml --output ./out
 | `--hub` | Also runs `cscli hub update` and `cscli hub upgrade` |
 
 A Traefik binary update verifies the release checksum, keeps the old binary as `traefik.prev` with its owner and file capabilities, swaps the binary atomically and restarts the unit. If `/ping` does not answer within 30 seconds (or the unit is not active, when Traefik has no ping endpoint), the previous binary is restored. For an adopted Traefik, tm reads the ping endpoint from its unit and static config again before each update, and checks the unit instead when the endpoint does not answer before the swap.
+
+Every download is HTTPS only, also after redirects, and has a size limit. A Traefik binary update verifies the release checksum, keeps the old binary as `traefik.prev` with its owner and file capabilities, swaps the binary atomically and restarts the unit. If `/ping` does not answer within 30 seconds (or the unit is not active, when Traefik has no ping endpoint), the previous binary is restored.
 
 `tm update` exits with an error when the app it just updated is not running, keeps restarting, or stopped answering on its own port. It waits up to 90 seconds, saves its state and prints the status first, and rolls nothing back: check `tm logs`. An app that runs but that tm cannot reach is not an error.
 
