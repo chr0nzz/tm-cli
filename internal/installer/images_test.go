@@ -208,3 +208,42 @@ func TestComponentReportsShowTheCustomImage(t *testing.T) {
 		t.Fatalf("status channel line: %q", label)
 	}
 }
+
+func TestUpdatePullsTheCustomAppWhateverTraefikDoes(t *testing.T) {
+	newFakeHost(t)
+	releases("v9.0.0", "v9.0.0")
+	a := answers.Defaults(answers.ModeFull)
+	a.Dir = t.TempDir()
+	a.Domain = "example.com"
+	a.TLS.Email = "me@example.com"
+	a.Images = answers.Images{Registry: "registry.example.test", Tag: "dev"}
+	a.Finalize()
+	st := savedState(t, a)
+	writeCompose(t, st)
+	compose, log := composeRecorder(t)
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{}), Compose: compose}
+	_ = in.UpdateComponents(context.Background(), st, UpdateOptions{Component: ComponentAll})
+	var pull []string
+	for _, line := range strings.Split(log(), "\n") {
+		fields := strings.Fields(line)
+		for i, f := range fields {
+			if f == "pull" {
+				pull = fields[i+1:]
+			}
+		}
+	}
+	if pull == nil {
+		t.Fatalf("nothing was pulled:\n%s", log())
+	}
+	all := len(pull) == 0
+	for _, s := range pull {
+		all = all || s == "traefik-manager"
+	}
+	if !all {
+		t.Fatalf("the app image was not pulled: pull %v", pull)
+	}
+	c := composeText(t, st)
+	if !strings.Contains(c, "image: registry.example.test/traefik-manager:dev\n") || !strings.Contains(c, "image: traefik:latest\n") {
+		t.Fatalf("compose:\n%s", c)
+	}
+}
