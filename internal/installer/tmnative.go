@@ -139,6 +139,11 @@ func (in *Installer) nativeTraefikInput(ctx context.Context, a *answers.Answers,
 		if err := in.checkNativeFiles(a, true); err != nil {
 			return "", routing, err
 		}
+		if !acct.IsRoot() {
+			if err := in.checkNativeAccess(a, acct, true); err != nil {
+				return "", routing, err
+			}
+		}
 	}
 	if acct.IsRoot() {
 		return "", routing, fmt.Errorf("the %s user has uid 0, and tm does not run Traefik Manager as root", nativeUser)
@@ -164,6 +169,9 @@ func (in *Installer) prepareNativeTraefik(ctx context.Context, a *answers.Answer
 		return nil, err
 	}
 	if err := in.checkNativeFiles(a, false); err != nil {
+		return nil, err
+	}
+	if err := in.checkNativeAccess(a, acct, false); err != nil {
 		return nil, err
 	}
 	var missing, created []string
@@ -195,7 +203,6 @@ func (in *Installer) prepareNativeTraefik(ctx context.Context, a *answers.Answer
 		}
 		in.UI.OK(dir + " created for " + nativeUser)
 	}
-	in.warnNativeFiles(a, acct)
 	in.useServiceUser(nativeUser)
 	return created, nil
 }
@@ -255,27 +262,76 @@ func (in *Installer) checkNativeFiles(a *answers.Answers, dryRun bool) error {
 	return nil
 }
 
-func (in *Installer) warnNativeFiles(a *answers.Answers, acct host.Account) {
-	files := []struct {
-		on   bool
-		path string
-		bits fs.FileMode
-		what string
-	}{
-		{a.Mounts.StaticConfig && a.Restart.Method != answers.RestartNone, a.Mounts.StaticConfigPath, 0o6, "save the static config"},
-		{a.Mounts.Certs, a.Mounts.AcmePath, 0o4, "show certificates"},
-		{a.Mounts.CertsWritable, a.Mounts.AcmePath, 0o6, "remove certificates"},
-		{a.Mounts.AccessLogs, a.Mounts.AccessLogPath, 0o4, "read the access log"},
+type nativeFile struct {
+	name   string
+	field  string
+	path   string
+	bits   fs.FileMode
+	what   string
+	refuse bool
+	acme   bool
+}
+
+func nativeFiles(a *answers.Answers) []nativeFile {
+	var out []nativeFile
+	if a.Mounts.StaticConfig {
+		if a.Restart.Method != answers.RestartNone {
+			out = append(out, nativeFile{"static config writable by the container", "mounts.static_config_path", a.Mounts.StaticConfigPath, 0o6, "save the static config", true, false})
+		} else {
+			out = append(out, nativeFile{"static config readable by the container", "mounts.static_config_path", a.Mounts.StaticConfigPath, 0o4, "show the static config", false, false})
+		}
 	}
-	for _, f := range files {
-		if !f.on {
+	if a.Mounts.Certs {
+		if a.Mounts.CertsWritable {
+			out = append(out, nativeFile{"acme.json writable by the container", "mounts.acme_path", a.Mounts.AcmePath, 0o6, "show and remove certificates", false, true})
+		} else {
+			out = append(out, nativeFile{"acme.json readable by the container", "mounts.acme_path", a.Mounts.AcmePath, 0o4, "show certificates", false, true})
+		}
+	}
+	if a.Mounts.AccessLogs {
+		out = append(out, nativeFile{"access log readable by the container", "mounts.access_log_path", a.Mounts.AccessLogPath, 0o4, "read the access log", false, false})
+	}
+	return out
+}
+
+func (f nativeFile) fix(info pathInfo, uid uint32) string {
+	mode := "r"
+	if f.bits&0o2 != 0 {
+		mode = "rw"
+	}
+	if f.acme {
+		if info.UID == uid {
+			return "sudo chmod 600 " + f.path
+		}
+		return "Traefik needs " + f.path + " to stay mode 600, so only its owner can use it: when Traefik runs as root, give the file to " + nativeUser + " (sudo chown " + nativeUser + " " + f.path + "), otherwise set mounts.certs to false"
+	}
+	if info.UID == uid {
+		return "sudo chmod u+" + mode + " " + f.path
+	}
+	return "sudo chgrp " + nativeUser + " " + f.path + " && sudo chmod g+" + mode + " " + f.path
+}
+
+func (in *Installer) checkNativeAccess(a *answers.Answers, acct host.Account, dryRun bool) error {
+	for _, f := range nativeFiles(a) {
+		info, err := statPath(f.path)
+		if err != nil || allows(info, acct.UID, acct.GID, f.bits) {
 			continue
 		}
-		info, err := statPath(f.path)
-		if err != nil || !allows(info, acct.UID, acct.GID, f.bits) {
-			in.UI.Warn(fmt.Sprintf("%s cannot be used by the %s user (uid %d), so Traefik Manager cannot %s", f.path, nativeUser, acct.UID, f.what))
+		verb := "read"
+		if f.bits&0o2 != 0 {
+			verb = "written"
 		}
+		msg := fmt.Sprintf("%s %s cannot be %s by the %s user (uid %d, gid %d) that runs the Traefik Manager container, so Traefik Manager cannot %s, and tm does not change a file it did not create: %s", f.field, f.path, verb, nativeUser, acct.UID, acct.GID, f.what, f.fix(info, acct.UID))
+		if f.refuse {
+			msg += ", then run tm again"
+			if !dryRun {
+				return errors.New(msg)
+			}
+			msg += " (the install refuses this)"
+		}
+		in.UI.Warn(msg)
 	}
+	return nil
 }
 
 func (in *Installer) ownCreated(ctx context.Context, dirs []string) error {
@@ -404,6 +460,11 @@ func nativeTraefikChecks(a *answers.Answers) []Check {
 			return true, h.URL
 		}, Advice: "check api.insecure or the traefik entry point on port " + a.Network.TraefikAPIPort + " in the Traefik static config"},
 	}
+	for _, f := range nativeFiles(a) {
+		checks = append(checks, Check{Name: f.name, Soft: !f.refuse, Run: func(ctx context.Context) (bool, string) {
+			return containerCanUse(ctx, get, f.path, f.bits)
+		}, Advice: nativeFileAdvice(f)})
+	}
 	if a.UsesRestart() {
 		dir := render.SignalDir(a)
 		checks = append(checks,
@@ -447,6 +508,144 @@ func containerCanWrite(ctx context.Context, get func(context.Context) (tmInspect
 		return false, fmt.Sprintf("%s is not writable by %d:%d", dir, uid, gid)
 	}
 	return true, dir
+}
+
+func nativeFileAdvice(f nativeFile) string {
+	info, err := statPath(f.path)
+	if err != nil {
+		return "set " + f.field + " to the file Traefik uses"
+	}
+	acct, err := lookupNativeUser()
+	if err != nil {
+		return f.fix(info, ^uint32(0))
+	}
+	return f.fix(info, acct.UID)
+}
+
+func containerCanUse(ctx context.Context, get func(context.Context) (tmInspect, error), path string, bits fs.FileMode) (bool, string) {
+	c, err := get(ctx)
+	if err != nil {
+		return false, err.Error()
+	}
+	uid, gid, ok := containerIDs(c.User)
+	if !ok {
+		return false, "the container user is " + strconv.Quote(c.User) + ", not a uid:gid"
+	}
+	info, err := statPath(path)
+	if err != nil {
+		return false, err.Error()
+	}
+	if info.Link || !info.Regular {
+		return false, path + " is not a regular file"
+	}
+	if !allows(info, uid, gid, bits) {
+		verb := "readable"
+		if bits&0o2 != 0 {
+			verb = "writable"
+		}
+		return false, fmt.Sprintf("%s is not %s by %d:%d", path, verb, uid, gid)
+	}
+	return true, path
+}
+
+func (in *Installer) recordNativeComponents(st *state.State) {
+	a := &st.Answers
+	if st.Traefik == nil {
+		if t, err := detectTraefik(a.Restart.TraefikService); err != nil {
+			in.UI.Info("tm does not update Traefik on this install: " + err.Error())
+		} else {
+			st.Traefik = t
+			in.UI.OK(fmt.Sprintf("Traefik at %s (unit %s) recorded: tm update traefik updates it", t.Binary, t.Unit))
+		}
+	}
+	if st.CrowdSec == nil && a.CrowdSec.Mode == answers.CrowdSecConnect {
+		if c, err := detectCrowdSec(); err == nil && hasCommand("cscli") {
+			st.CrowdSec = c
+			in.UI.OK("CrowdSec (unit " + c.Unit + ", package " + c.Package + ") recorded: tm update crowdsec updates it")
+		}
+	}
+}
+
+func nativeTraefikUnits(st *state.State) []string {
+	var units []string
+	if t := traefikRecord(st); t != nil && t.Unit != "" {
+		units = append(units, t.Unit)
+	}
+	if c := crowdsecRecord(st); c != nil && c.Unit != "" {
+		units = append(units, c.Unit)
+	}
+	return units
+}
+
+func nativeTraefikTarget(st *state.State, target string) (string, bool, error) {
+	if !st.Answers.NativeTraefik() || target == "" {
+		return "", false, nil
+	}
+	word := strings.TrimSuffix(target, ".service")
+	var unit, name string
+	switch word {
+	case ComponentTraefik:
+		name = "Traefik"
+		if t := traefikRecord(st); t != nil {
+			unit = t.Unit
+		}
+	case ComponentCrowdSec:
+		name = "CrowdSec"
+		if c := crowdsecRecord(st); c != nil {
+			unit = c.Unit
+		}
+	default:
+		for _, u := range nativeTraefikUnits(st) {
+			if word == strings.TrimSuffix(u, ".service") {
+				return u, true, nil
+			}
+		}
+		return "", false, nil
+	}
+	if unit == "" {
+		return "", true, fmt.Errorf("tm does not manage %s on this install: run tm update %s --adopt first", name, word)
+	}
+	return unit, true, nil
+}
+
+func (in *Installer) guardNativeRoute(a *answers.Answers, owned map[string]string, out *render.Output, dryRun bool) error {
+	if a.Config.Layout != answers.LayoutDirectory {
+		return nil
+	}
+	route := filepath.Join(a.Config.Dir, render.NativeRouteFile)
+	next, ok := "", false
+	for _, f := range out.Files {
+		if f.Path == route {
+			next, ok = f.Content, true
+		}
+	}
+	if !ok {
+		return nil
+	}
+	data, err := host.ReadFile(route)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", route, err)
+	}
+	if string(data) == next {
+		return nil
+	}
+	want, written := owned[route]
+	if written && state.Hash(data) == want {
+		return nil
+	}
+	msg := route + " already exists and tm did not write it, so tm does not replace it"
+	if written {
+		msg = route + " was changed since tm wrote it, so tm does not rewrite it"
+	}
+	msg += ": keep your own routers and middlewares in another file in " + a.Config.Dir + ", list the middlewares for the Traefik Manager route in access.middlewares, then delete " + route + " and run tm again"
+	if dryRun {
+		in.UI.Warn(msg + " (the install refuses this)")
+		return nil
+	}
+	return errors.New(msg)
 }
 
 func (in *Installer) removeNativeRoute(st *state.State) {

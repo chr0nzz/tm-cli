@@ -122,3 +122,30 @@ func TestServiceImages(t *testing.T) {
 		t.Fatalf("images %v", images)
 	}
 }
+
+func TestDetectNativeTraefikUnitForms(t *testing.T) {
+	root := fakeUnitDirs(t)
+	bin := writeTemp(t, root, "bin/traefik", "binary")
+	cfgMain := writeTemp(t, root, "conf/main.yml", "ping: {}\nentryPoints:\n  traefik:\n    address: \"127.0.0.1:9100\"\n")
+	writeTemp(t, root, "etc/proxy.service", "[Service]\nExecStart="+bin+"\n")
+	writeTemp(t, root, "etc/traefik@.service", "[Service]\nExecStart="+bin+" --configFile="+filepath.Join(root, "conf")+"/%i.yml\n")
+	for name, unit := range map[string]string{"proxy": "proxy", "proxy.service": "proxy", "traefik@main": "traefik@main", "traefik@main.service": "traefik@main"} {
+		tr, err := DetectNativeTraefik(name)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if tr.Unit != unit || tr.Binary != bin {
+			t.Errorf("%s: %+v", name, tr)
+		}
+	}
+	tr, err := DetectNativeTraefik("traefik@main")
+	if err != nil || tr.ConfigFile != cfgMain || tr.PingURL != "http://127.0.0.1:9100/ping" {
+		t.Fatalf("template instance: %+v %v", tr, err)
+	}
+	for _, bad := range []string{"traefik@", "../proxy", "a/b", ".proxy", "missing"} {
+		if _, err := DetectNativeTraefik(bad); err == nil {
+			t.Errorf("%q detected", bad)
+		}
+	}
+}

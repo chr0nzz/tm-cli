@@ -124,6 +124,9 @@ func tmdValue(a *answers.Answers, id string) string {
 			if a.Hosts.Manager != "" {
 				v += "  route " + a.Hosts.Manager
 			}
+			if len(a.Access.Middlewares) > 0 {
+				v += "  middlewares " + strings.Join(a.Access.Middlewares, ",")
+			}
 			return v
 		}
 		if !a.Access.ViaTraefik {

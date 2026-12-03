@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/chr0nzz/tm-cli/internal/answers"
 )
 
@@ -188,5 +190,54 @@ func TestTMDockerNativeTraefikUsesTheCustomImage(t *testing.T) {
 	f, _ := findFile(out, "docker-compose.yml")
 	if !strings.Contains(f.Content, "    image: registry.example.test/traefik-manager:dev\n") {
 		t.Fatalf("custom registry and tag not applied:\n%s", f.Content)
+	}
+}
+
+func TestTMDockerNativeTraefikRouteMiddlewares(t *testing.T) {
+	a := nativeTraefikAnswers(t)
+	plain := renderNative(t, a, Routing{EntryPoint: "websecure", TLS: true, Resolver: "le"})
+	before, _ := findFile(plain, "/etc/traefik/dynamic/"+NativeRouteFile)
+	if strings.Contains(before.Content, "middlewares") {
+		t.Fatalf("a route without access.middlewares lists middlewares:\n%s", before.Content)
+	}
+	a.Access.Middlewares = []string{"tailnet-only@file", "secure-headers"}
+	if err := a.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	out := renderNative(t, a, Routing{EntryPoint: "websecure", TLS: true, Resolver: "le"})
+	route, _ := findFile(out, "/etc/traefik/dynamic/"+NativeRouteFile)
+	want := "      service: traefik-manager\n      middlewares:\n        - \"tailnet-only@file\"\n        - \"secure-headers\"\n      tls:\n        certResolver: le\n"
+	if !strings.Contains(route.Content, want) {
+		t.Fatalf("route:\n%s\nwant:\n%s", route.Content, want)
+	}
+	var doc struct {
+		HTTP struct {
+			Routers map[string]struct {
+				Middlewares []string `yaml:"middlewares"`
+				Service     string   `yaml:"service"`
+			} `yaml:"routers"`
+		} `yaml:"http"`
+	}
+	if err := yaml.Unmarshal([]byte(route.Content), &doc); err != nil {
+		t.Fatal(err)
+	}
+	r := doc.HTTP.Routers["traefik-manager"]
+	if strings.Join(r.Middlewares, ",") != "tailnet-only@file,secure-headers" || r.Service != "traefik-manager" {
+		t.Fatalf("parsed router %+v", r)
+	}
+	compose, _ := findFile(out, "docker-compose.yml")
+	plainCompose, _ := findFile(plain, "docker-compose.yml")
+	if compose.Content != plainCompose.Content {
+		t.Fatal("access.middlewares changed docker-compose.yml")
+	}
+}
+
+func TestTMDockerNativeTraefikRenderRefusesBadMiddlewares(t *testing.T) {
+	for _, bad := range []string{"a\n      service: evil", "x: y", "a@b@c", ""} {
+		a := nativeTraefikAnswers(t)
+		a.Access.Middlewares = []string{bad}
+		if _, err := Render(Input{Answers: a, ContainerUser: "60003:60003"}); err == nil {
+			t.Errorf("%q rendered", bad)
+		}
 	}
 }

@@ -68,6 +68,11 @@ func (in *Installer) Install(ctx context.Context, a *answers.Answers, opts Optio
 	if err != nil {
 		return nil, err
 	}
+	if a.NativeTraefik() {
+		if err := in.guardNativeRoute(a, nil, out, opts.DryRun); err != nil {
+			return nil, err
+		}
+	}
 	if opts.DryRun {
 		in.staticBackup = ""
 		return nil, in.dryRun(a, out, opts.OutputDir)

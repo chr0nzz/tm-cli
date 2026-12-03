@@ -136,6 +136,11 @@ func (in *Installer) Services(ctx context.Context, st *state.State) []ServiceSta
 		if a.NativeTraefik() && a.UsesRestart() {
 			out = append(out, ServiceStatus{Name: restartPathUnit, Status: unitStatus(ctx, restartPathUnit)})
 		}
+		if a.NativeTraefik() {
+			for _, u := range nativeTraefikUnits(st) {
+				out = append(out, ServiceStatus{Name: u + ".service", Status: unitStatus(ctx, u)})
+			}
+		}
 	}
 	if st.Mode.IsSystemd() {
 		var units []string
@@ -515,6 +520,16 @@ func (in *Installer) Control(ctx context.Context, st *state.State, action, targe
 		}
 		return errors.Join(errs...)
 	default:
+		if unit, ok, err := nativeTraefikTarget(st, target); ok {
+			if err != nil {
+				return err
+			}
+			if err := host.Systemctl(ctx, action, unit); err != nil {
+				return err
+			}
+			in.UI.OK(unit + " " + pastTense(action))
+			return nil
+		}
 		service := ""
 		if target != "" {
 			s, err := in.dockerTarget(ctx, st, action, target)
@@ -541,7 +556,19 @@ func (in *Installer) Control(ctx context.Context, st *state.State, action, targe
 			done = service
 		}
 		in.UI.OK(done + " " + pastTense(action))
-		return nil
+		if action != "restart" || service != "" || !st.Answers.NativeTraefik() {
+			return nil
+		}
+		var errs []error
+		for _, unit := range nativeTraefikUnits(st) {
+			if err := host.Systemctl(ctx, action, unit); err != nil {
+				in.UI.Warn("could not restart " + unit + ": " + err.Error())
+				errs = append(errs, fmt.Errorf("%s: %w", unit, err))
+				continue
+			}
+			in.UI.OK(unit + " " + pastTense(action))
+		}
+		return errors.Join(errs...)
 	}
 }
 

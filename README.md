@@ -182,7 +182,7 @@ mounts:
 restart: {method: poison-pill, traefik_systemd: true, traefik_service: traefik}
 crowdsec: {mode: connect, lapi_url: http://127.0.0.1:8081}
 network: {traefik_api_port: "8080"}
-access: {port: "5955"}
+access: {port: "5955", middlewares: [tailnet-only@file]}
 ```
 
 | Part | Native Traefik | Docker Traefik |
@@ -198,6 +198,7 @@ access: {port: "5955"}
 | Key | Native Traefik |
 |---|---|
 | `access.port` | Port on 127.0.0.1, `1` to `65535`, digits only, default `5000`. `access.via_traefik` does not apply |
+| `access.middlewares` | Middlewares on the route in `traefik-manager.yml`, for example `[tailnet-only@file]`. Letters, digits, `-`, `_`, optional `@provider`, at most 16 of up to 128 characters. Needs `hosts.manager` and `config.layout: directory`. Refused in every other layout |
 | `config.dir`, `config.path`, mount paths | Clean absolute paths, no `..`, `:` or `%` |
 | `restart.traefik_service` | A service unit: `traefik`, `traefik.service`, `traefik@main`, `traefik.v3.service`. No other unit types (`.timer`, `.target`, `.socket`) |
 | `network.traefik_api_port` | `1` to `65535`, digits only |
@@ -212,7 +213,10 @@ access: {port: "5955"}
 | Same, existing | Uses them when `traefik-manager` can write them (owner or group), refuses otherwise and never changes their owner |
 | Any of them, writable by every user, or a symbolic link | Refuses |
 | `./config`, `./backups` | Gives them to `traefik-manager` when tm creates them, leaves existing ones as they are |
-| `traefik.yml`, `acme.json`, access log | Must exist as regular files, refuses otherwise (`--dry-run` warns). Warns when `traefik-manager` cannot use them |
+| `traefik.yml`, `acme.json`, access log | Must exist as regular files, refuses otherwise (`--dry-run` warns) |
+| `traefik.yml` not writable by `traefik-manager` | Refuses and prints the fix: `sudo chgrp traefik-manager <path> && sudo chmod g+rw <path>`. Never changes the file |
+| `acme.json` or access log not readable by `traefik-manager` | Warns with the fix. `acme.json` must stay mode 600 for Traefik |
+| `traefik-manager.yml` changed since tm wrote it, or not written by tm | Install and reconfigure refuse to replace it. Uninstall leaves it |
 | Parent directories of `traefik.yml`, `acme.json`, access log | Keep them owned by root and not writable by other users: tm checks the files, not their parents |
 | `traefik-restart.path`, `.service` | Written only when missing, then enabled |
 
@@ -221,7 +225,15 @@ access: {port: "5955"}
 | Host network | The container reaches every service on the host loopback (Traefik API, CrowdSec LAPI, others). Any local user reaches `127.0.0.1:<access.port>` directly, around Traefik middlewares: keep Traefik Manager auth on, auth off behind forward-auth is not safe here |
 | Traefik as root | Write access to `traefik.yml` (`mounts.static_config`) is effectively root on the host |
 
-`tm doctor` checks the host network, that no port is published, the loopback bind, the watcher and that the container user can write the dynamic config and signal directories. With `config.layout: single` no route file is written: add the route in Traefik Manager.
+`tm doctor` checks the host network, that no port is published, the loopback bind, the watcher, that the container user can write the dynamic config and signal directories and `traefik.yml`, and can read `acme.json` and the access log.
+
+| Traefik and CrowdSec | Native Traefik layout |
+|---|---|
+| Install | Records the Traefik binary and unit of `restart.traefik_service`, and the CrowdSec package and unit when `crowdsec.mode` is `connect` and `crowdsec.service` exists. Never installs CrowdSec |
+| Existing install | `sudo tm update --adopt --check` records both, then shows them |
+| `tm update`, `tm update traefik`, `tm update crowdsec` | App through compose, Traefik binary and CrowdSec package like a Linux service install. `--pin`, `--major`, `--hub` apply |
+| `tm status`, `tm update --check` | List the Traefik and CrowdSec units and versions |
+| `tm restart` | Restarts the container, then the recorded Traefik and CrowdSec units. `tm restart traefik`, `tm restart crowdsec` restart one unit | With `config.layout: single` no route file is written: add the route in Traefik Manager.
 
 ---
 

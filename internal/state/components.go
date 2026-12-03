@@ -44,12 +44,23 @@ func findUnit(name string) (string, []byte, bool) {
 }
 
 func DetectNativeTraefik(unitName string) (*NativeTraefik, error) {
+	unitName = strings.TrimSuffix(unitName, ".service")
 	if unitName == "" {
 		unitName = "traefik"
 	}
+	if strings.ContainsAny(unitName, "/\x00") || strings.HasPrefix(unitName, ".") || strings.HasSuffix(unitName, "@") {
+		return nil, fmt.Errorf("%q is not a unit name", unitName)
+	}
 	unitPath, data, ok := findUnit(unitName)
+	prefix, instance, template := strings.Cut(unitName, "@")
+	if !ok && template && instance != "" {
+		unitPath, data, ok = findUnit(prefix + "@")
+	}
 	if !ok {
 		return nil, fmt.Errorf("%w: no %s.service unit in %s", ErrNotFound, unitName, strings.Join(unitDirs, ", "))
+	}
+	if template {
+		data = []byte(strings.NewReplacer("%i", instance, "%I", instance).Replace(string(data)))
 	}
 	args := splitQuoted(parseUnit(data).first("ExecStart"))
 	if len(args) == 0 {

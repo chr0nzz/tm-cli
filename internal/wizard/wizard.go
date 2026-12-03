@@ -574,6 +574,16 @@ func checkedInput(title string, value *string, check func(string) error) *huh.In
 	return input(title, value).Validate(withDefault(value, check))
 }
 
+func middlewaresInput(value *string) *huh.Input {
+	return huh.NewInput().
+		Title("Middlewares on the Traefik Manager route (optional)").
+		Description("Comma separated, for example tailnet-only@file. Used only with a domain.").
+		Value(value).
+		Validate(func(s string) error {
+			return answers.ValidateMiddlewares("middlewares", answers.ParseMiddlewares(s))
+		})
+}
+
 func requiredInput(title string, value *string, msg string) *huh.Input {
 	return checkedInput(title, value, nonEmpty(msg))
 }

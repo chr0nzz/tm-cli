@@ -270,16 +270,147 @@ func TestPrepareNativeTraefikRefusesSystemDirs(t *testing.T) {
 	}
 }
 
-func TestPrepareNativeTraefikWarnsAboutUnreadableFiles(t *testing.T) {
+func TestPrepareNativeTraefikRefusesStaticConfigTheContainerCannotWrite(t *testing.T) {
+	for _, info := range []pathInfo{
+		{UID: 0, GID: 0, Perm: 0o644, Regular: true},
+		{UID: 0, GID: 60003, Perm: 0o644, Regular: true},
+		{UID: 60003, GID: 60003, Perm: 0o444, Regular: true},
+		{UID: 0, GID: 0, Perm: 0o664, Regular: true},
+	} {
+		h, a := newNativeTraefikHost(t)
+		h.paths[a.Mounts.StaticConfigPath] = info
+		_, err := quiet().prepareNativeTraefik(context.Background(), a)
+		if err == nil || !strings.Contains(err.Error(), "mounts.static_config_path /srv/tm-test-traefik.yml cannot be written") {
+			t.Errorf("%+v: got %v", info, err)
+			continue
+		}
+		want := "sudo chgrp traefik-manager /srv/tm-test-traefik.yml && sudo chmod g+rw /srv/tm-test-traefik.yml"
+		if info.UID == 60003 {
+			want = "sudo chmod u+rw /srv/tm-test-traefik.yml"
+		}
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%+v: no exact fix %q in %v", info, want, err)
+		}
+		if len(h.created) > 0 || len(h.chowned) > 0 {
+			t.Errorf("%+v: touched %v %v", info, h.created, h.chowned)
+		}
+
+		h, a = newNativeTraefikHost(t)
+		h.paths[a.Mounts.StaticConfigPath] = info
+		var buf bytes.Buffer
+		if _, _, err := (&Installer{UI: ui.NewPlain(&buf)}).nativeTraefikInput(context.Background(), a, true); err != nil {
+			t.Errorf("%+v: the dry run must warn, got %v", info, err)
+		}
+		if !strings.Contains(buf.String(), "the install refuses this") || !strings.Contains(buf.String(), want) {
+			t.Errorf("%+v: the dry run did not warn:\n%s", info, buf.String())
+		}
+	}
+}
+
+func TestPrepareNativeTraefikAcceptsStaticConfigTheContainerCanWrite(t *testing.T) {
+	for _, info := range []pathInfo{
+		{UID: 0, GID: 60003, Perm: 0o664, Regular: true},
+		{UID: 60003, GID: 0, Perm: 0o600, Regular: true},
+	} {
+		h, a := newNativeTraefikHost(t)
+		h.paths[a.Mounts.StaticConfigPath] = info
+		var buf bytes.Buffer
+		if _, err := (&Installer{UI: ui.NewPlain(&buf)}).prepareNativeTraefik(context.Background(), a); err != nil {
+			t.Errorf("%+v: %v", info, err)
+		}
+		if strings.Contains(buf.String(), "static_config_path") {
+			t.Errorf("%+v: unexpected warning:\n%s", info, buf.String())
+		}
+		for _, c := range h.chowned {
+			if strings.HasPrefix(c, a.Mounts.StaticConfigPath) {
+				t.Errorf("the static config changed owner: %v", h.chowned)
+			}
+		}
+	}
+}
+
+func TestPrepareNativeTraefikWarnsAboutUnreadableCertsAndLogs(t *testing.T) {
 	h, a := newNativeTraefikHost(t)
-	h.paths[a.Mounts.StaticConfigPath] = pathInfo{UID: 0, GID: 0, Perm: 0o644, Regular: true}
+	a.Mounts.Certs, a.Mounts.AcmePath = true, "/srv/tm-test-acme.json"
+	a.Mounts.AccessLogs, a.Mounts.AccessLogPath = true, "/srv/tm-test-access.log"
+	h.paths[a.Mounts.AcmePath] = pathInfo{UID: 0, GID: 0, Perm: 0o600, Regular: true}
+	h.paths[a.Mounts.AccessLogPath] = pathInfo{UID: 0, GID: 0, Perm: 0o640, Regular: true}
 	var buf bytes.Buffer
-	in := &Installer{UI: ui.NewPlain(&buf)}
-	if _, err := in.prepareNativeTraefik(context.Background(), a); err != nil {
+	if _, err := (&Installer{UI: ui.NewPlain(&buf)}).prepareNativeTraefik(context.Background(), a); err != nil {
+		t.Fatalf("unreadable certs and logs must only warn: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"mounts.acme_path /srv/tm-test-acme.json cannot be read",
+		"to stay mode 600",
+		"mounts.access_log_path /srv/tm-test-access.log cannot be read",
+		"sudo chgrp traefik-manager /srv/tm-test-access.log && sudo chmod g+r /srv/tm-test-access.log",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+
+	h, a = newNativeTraefikHost(t)
+	a.Mounts.Certs, a.Mounts.AcmePath = true, "/srv/tm-test-acme.json"
+	a.Mounts.AccessLogs, a.Mounts.AccessLogPath = true, "/srv/tm-test-access.log"
+	h.paths[a.Mounts.AcmePath] = pathInfo{UID: 60003, GID: 0, Perm: 0o600, Regular: true}
+	h.paths[a.Mounts.AccessLogPath] = pathInfo{UID: 0, GID: 60003, Perm: 0o640, Regular: true}
+	buf.Reset()
+	if _, err := (&Installer{UI: ui.NewPlain(&buf)}).prepareNativeTraefik(context.Background(), a); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(buf.String(), "cannot save the static config") {
-		t.Fatalf("no warning:\n%s", buf.String())
+	if strings.Contains(buf.String(), "cannot be read") {
+		t.Fatalf("readable files warned:\n%s", buf.String())
+	}
+}
+
+func TestNativeTraefikDoctorChecksFileAccess(t *testing.T) {
+	h, a := newNativeTraefikHost(t)
+	a.Mounts.AccessLogs, a.Mounts.AccessLogPath = true, "/srv/tm-test-access.log"
+	origInspect := inspectTMContainer
+	t.Cleanup(func() { inspectTMContainer = origInspect })
+	inspectTMContainer = func(context.Context) (tmInspect, error) {
+		return parseTMContainer("\"host\"\n{}\n[\"GUNICORN_BIND=127.0.0.1:5955\"]\n\"60003:60003\"\n")
+	}
+	run := func() map[string]Check {
+		out := map[string]Check{}
+		for _, c := range nativeTraefikChecks(a) {
+			out[c.Name] = c
+		}
+		return out
+	}
+	h.paths[a.Mounts.StaticConfigPath] = pathInfo{UID: 0, GID: 0, Perm: 0o644, Regular: true}
+	h.paths[a.Mounts.AccessLogPath] = pathInfo{UID: 0, GID: 0, Perm: 0o600, Regular: true}
+	checks := run()
+	static, ok := checks["static config writable by the container"]
+	if !ok || static.Soft {
+		t.Fatalf("the static config check must be a hard check: %+v", static)
+	}
+	if ok, detail := static.Run(context.Background()); ok || !strings.Contains(detail, "not writable by 60003:60003") {
+		t.Fatalf("got %v %s", ok, detail)
+	}
+	if !strings.Contains(static.Advice, "sudo chgrp traefik-manager /srv/tm-test-traefik.yml && sudo chmod g+rw /srv/tm-test-traefik.yml") {
+		t.Fatalf("advice %q", static.Advice)
+	}
+	log := checks["access log readable by the container"]
+	if !log.Soft {
+		t.Fatal("the access log check must be soft")
+	}
+	if ok, _ := log.Run(context.Background()); ok {
+		t.Fatal("an unreadable access log passed")
+	}
+	h.paths[a.Mounts.StaticConfigPath] = pathInfo{UID: 0, GID: 60003, Perm: 0o664, Regular: true}
+	h.paths[a.Mounts.AccessLogPath] = pathInfo{UID: 0, GID: 60003, Perm: 0o640, Regular: true}
+	checks = run()
+	for _, name := range []string{"static config writable by the container", "access log readable by the container"} {
+		if ok, detail := checks[name].Run(context.Background()); !ok {
+			t.Errorf("%s: %s", name, detail)
+		}
+	}
+	h.paths[a.Mounts.StaticConfigPath] = pathInfo{UID: 60003, GID: 60003, Perm: 0o777, Link: true}
+	if ok, _ := run()["static config writable by the container"].Run(context.Background()); ok {
+		t.Fatal("a symbolic link passed")
 	}
 }
 
@@ -451,5 +582,120 @@ func TestRemoveNativeRouteOnlyWhenUnchanged(t *testing.T) {
 		if _, err := os.Stat(route); (err == nil) != edited {
 			t.Errorf("edited=%v: route present=%v", edited, err == nil)
 		}
+	}
+}
+
+func nativeRouteHost(t *testing.T) (*nativeTraefikHost, *answers.Answers, string) {
+	t.Helper()
+	h, a := newNativeTraefikHost(t)
+	a.Config.Dir = t.TempDir()
+	h.paths[a.Config.Dir] = pathInfo{UID: 60003, GID: 60003, Perm: 0o755, Dir: true}
+	h.paths["/srv/tm-test-signals"] = pathInfo{UID: 60003, GID: 60003, Perm: 0o755, Dir: true}
+	return h, a, filepath.Join(a.Config.Dir, render.NativeRouteFile)
+}
+
+func renderedRoute(t *testing.T, a *answers.Answers) (*render.Output, string) {
+	t.Helper()
+	out, err := render.Render(render.Input{Answers: a, ContainerUser: "60003:60003"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range out.Files {
+		if f.Path == filepath.Join(a.Config.Dir, render.NativeRouteFile) {
+			return out, f.Content
+		}
+	}
+	t.Fatal("no route rendered")
+	return nil, ""
+}
+
+func TestGuardNativeRoute(t *testing.T) {
+	_, a, route := nativeRouteHost(t)
+	_, content := renderedRoute(t, a)
+	b := a.Clone()
+	b.Access.Middlewares = []string{"tailnet-only@file"}
+	next, nextContent := renderedRoute(t, b)
+	if nextContent == content {
+		t.Fatal("the middleware did not change the route")
+	}
+	owned := map[string]string{route: state.Hash([]byte(content))}
+	cases := []struct {
+		name    string
+		on      string
+		owned   map[string]string
+		wantErr string
+	}{
+		{"missing", "", owned, ""},
+		{"unchanged since tm wrote it", content, owned, ""},
+		{"already the new content", nextContent, nil, ""},
+		{"changed since tm wrote it", content + "# edit\n", owned, "was changed since tm wrote it"},
+		{"not written by tm", content, nil, "tm did not write it"},
+		{"foreign file", "http: {}\n", nil, "tm did not write it"},
+	}
+	for _, c := range cases {
+		os.Remove(route)
+		if c.on != "" {
+			if err := os.WriteFile(route, []byte(c.on), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := quiet().guardNativeRoute(b, c.owned, next, false)
+		if c.wantErr == "" && err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr) || !strings.Contains(err.Error(), "access.middlewares")) {
+			t.Errorf("%s: got %v", c.name, err)
+		}
+		var buf bytes.Buffer
+		if err := (&Installer{UI: ui.NewPlain(&buf)}).guardNativeRoute(b, c.owned, next, true); err != nil {
+			t.Errorf("%s: the dry run must only warn: %v", c.name, err)
+		}
+		if (c.wantErr != "") != strings.Contains(buf.String(), "the install refuses this") {
+			t.Errorf("%s: dry run output %q", c.name, buf.String())
+		}
+	}
+}
+
+func TestReconfigureRefusesAChangedRoute(t *testing.T) {
+	_, a, route := nativeRouteHost(t)
+	_, content := renderedRoute(t, a)
+	edited := content + "      middlewares:\n        - handmade@file\n"
+	if err := os.WriteFile(route, []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st := state.New(a, "test", "docker compose")
+	st.Path = filepath.Join(t.TempDir(), "state.yml")
+	st.OwnedFiles = map[string]string{route: state.Hash([]byte(content))}
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{}), Compose: []string{"false"}, Yes: true}
+	err := in.Reconfigure(context.Background(), st, func(a *answers.Answers) error {
+		a.Access.Middlewares = []string{"tailnet-only@file"}
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "was changed since tm wrote it") {
+		t.Fatalf("err = %v", err)
+	}
+	if got, _ := os.ReadFile(route); string(got) != edited {
+		t.Fatalf("the edited route was rewritten:\n%s", got)
+	}
+	if len(st.Answers.Access.Middlewares) != 0 || host.Exists(st.Path) {
+		t.Fatal("the saved answers must stay as they were")
+	}
+}
+
+func TestInstallRefusesARouteTmDidNotWrite(t *testing.T) {
+	_, a, route := nativeRouteHost(t)
+	a.Dir = filepath.Join(t.TempDir(), "new")
+	if err := os.WriteFile(route, []byte("http:\n  routers: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{}), Compose: []string{"false"}, Yes: true}
+	if _, err := in.Install(context.Background(), a, Options{}); err == nil || !strings.Contains(err.Error(), "tm did not write it") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(a.Dir); err == nil {
+		t.Fatal("nothing may be written")
+	}
+	if got, _ := os.ReadFile(route); string(got) != "http:\n  routers: {}\n" {
+		t.Fatal("the route was replaced")
 	}
 }

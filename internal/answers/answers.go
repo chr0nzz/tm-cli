@@ -190,8 +190,9 @@ type Network struct {
 }
 
 type Access struct {
-	ViaTraefik bool   `yaml:"via_traefik"`
-	Port       string `yaml:"port,omitempty"`
+	ViaTraefik  bool     `yaml:"via_traefik"`
+	Port        string   `yaml:"port,omitempty"`
+	Middlewares []string `yaml:"middlewares,omitempty"`
 }
 
 type Native struct {
@@ -340,6 +341,7 @@ func (a *Answers) Clone() *Answers {
 		}
 	}
 	c.TLS.SecretVars = append([]string(nil), a.TLS.SecretVars...)
+	c.Access.Middlewares = append([]string(nil), a.Access.Middlewares...)
 	if a.Secrets != nil {
 		c.Secrets = make(map[string]string, len(a.Secrets))
 		for k, v := range a.Secrets {
@@ -618,6 +620,9 @@ func (a *Answers) Validate() error {
 	if a.Mode.IsDocker() && a.Dir == "" {
 		return fmt.Errorf("dir is required")
 	}
+	if len(a.Access.Middlewares) > 0 && !a.NativeTraefik() {
+		return fmt.Errorf("access.middlewares is only used by tm-docker with a native Traefik (restart.traefik_systemd true), where tm writes the Traefik Manager route as a file: remove it from the answers")
+	}
 	if err := oneOf("tls.method", a.TLS.Method, TLSNone, TLSHTTP, TLSDNS); err != nil {
 		return err
 	}
@@ -858,6 +863,14 @@ func (a *Answers) validateNativeTraefik() error {
 			continue
 		}
 		if err := hostMountPath(p.field, p.value); err != nil {
+			return err
+		}
+	}
+	if len(a.Access.Middlewares) > 0 {
+		if a.Hosts.Manager == "" || a.Config.Layout != LayoutDirectory {
+			return fmt.Errorf("access.middlewares needs hosts.manager and config.layout directory: tm writes the Traefik Manager route file only then")
+		}
+		if err := ValidateMiddlewares("access.middlewares", a.Access.Middlewares); err != nil {
 			return err
 		}
 	}
@@ -1204,6 +1217,41 @@ func serviceName(v string) bool {
 		}
 	}
 	return true
+}
+
+const (
+	MaxMiddlewares      = 16
+	MaxMiddlewareLength = 128
+)
+
+var middlewareRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*(@[A-Za-z0-9][A-Za-z0-9_-]*)?$`)
+
+func ValidateMiddlewares(field string, list []string) error {
+	if len(list) > MaxMiddlewares {
+		return fmt.Errorf("%s has %d entries, tm accepts at most %d", field, len(list), MaxMiddlewares)
+	}
+	seen := map[string]bool{}
+	for _, m := range list {
+		if len(m) > MaxMiddlewareLength {
+			return fmt.Errorf("%s entry %q is longer than %d characters", field, m, MaxMiddlewareLength)
+		}
+		if !middlewareRe.MatchString(m) {
+			return fmt.Errorf("%s entry %q is not a Traefik middleware reference: use letters, digits, - and _, with an optional @provider such as tailnet-only@file", field, m)
+		}
+		if seen[m] {
+			return fmt.Errorf("%s lists %q twice", field, m)
+		}
+		seen[m] = true
+	}
+	return nil
+}
+
+func ParseMiddlewares(s string) []string {
+	out := strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func strictPort(field, value string) error {

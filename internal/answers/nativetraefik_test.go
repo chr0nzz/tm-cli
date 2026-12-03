@@ -144,3 +144,90 @@ func TestNativeTraefikAcceptsServiceAndPortForms(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeTraefikMiddlewares(t *testing.T) {
+	a := nativeTraefik()
+	a.Access.Middlewares = []string{"tailnet-only@file", "secure_headers", "auth-chain@kubernetescrd", "ip"}
+	a.Finalize()
+	if err := a.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("a", MaxMiddlewareLength+1)
+	many := make([]string, MaxMiddlewares+1)
+	for i := range many {
+		many[i] = "m" + strings.Repeat("x", i+1)
+	}
+	for name, list := range map[string][]string{
+		"empty":          {""},
+		"leading at":     {"@file"},
+		"two providers":  {"a@b@c"},
+		"empty provider": {"tailnet@"},
+		"colon":          {"a:b"},
+		"yaml flow":      {"[a]"},
+		"yaml map":       {"{a: b}"},
+		"comment":        {"a #b"},
+		"quote":          {`a"b`},
+		"backslash":      {`a\b`},
+		"newline":        {"a\nb"},
+		"space":          {"a b"},
+		"dot":            {"a.b@file"},
+		"anchor":         {"&a"},
+		"alias":          {"*a"},
+		"dash":           {"-a"},
+		"unicode":        {"täil@file"},
+		"too long":       {long},
+		"too many":       many,
+		"duplicate":      {"a@file", "a@file"},
+	} {
+		a := nativeTraefik()
+		a.Access.Middlewares = list
+		a.Finalize()
+		if err := a.Validate(); err == nil || !strings.Contains(err.Error(), "access.middlewares") {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+	a = nativeTraefik()
+	a.Access.Middlewares = []string{"tailnet-only@file"}
+	a.Hosts.Manager = ""
+	a.Finalize()
+	if err := a.Validate(); err == nil || !strings.Contains(err.Error(), "hosts.manager") {
+		t.Fatalf("middlewares without a route: %v", err)
+	}
+	a = nativeTraefik()
+	a.Access.Middlewares = []string{"tailnet-only@file"}
+	a.Config = Config{Layout: LayoutSingle, Path: "/etc/traefik/dynamic.yml"}
+	a.Finalize()
+	if err := a.Validate(); err == nil || !strings.Contains(err.Error(), "config.layout directory") {
+		t.Fatalf("middlewares with a single file layout: %v", err)
+	}
+	for _, mode := range []Mode{ModeTMDocker, ModeFull, ModeFullNative, ModeTMNative} {
+		a := Defaults(mode)
+		a.Dir = "/opt/traefik-manager"
+		a.Hosts.Manager = "manager.example.test"
+		a.Access.Middlewares = []string{"tailnet-only@file"}
+		a.Finalize()
+		if err := a.Validate(); err == nil || !strings.Contains(err.Error(), "only used by tm-docker with a native Traefik") {
+			t.Errorf("%s: got %v", mode, err)
+		}
+	}
+}
+
+func TestParseMiddlewares(t *testing.T) {
+	got := ParseMiddlewares(" tailnet-only@file, secure ,,auth\tchain ")
+	if strings.Join(got, "|") != "tailnet-only@file|secure|auth|chain" {
+		t.Fatalf("got %q", got)
+	}
+	if ParseMiddlewares("  , ") != nil {
+		t.Fatal("blank input must give no middlewares")
+	}
+}
+
+func TestCloneCopiesMiddlewares(t *testing.T) {
+	a := nativeTraefik()
+	a.Access.Middlewares = []string{"a@file"}
+	c := a.Clone()
+	c.Access.Middlewares[0] = "b@file"
+	if a.Access.Middlewares[0] != "a@file" {
+		t.Fatal("Clone shares the middlewares slice")
+	}
+}
