@@ -452,7 +452,7 @@ func fakeTraefikDocker(t *testing.T, label string) string {
 	script := `#!/bin/sh
 echo "$*" >> ` + log + `
 case "$*" in
-*" ps -a -q traefik") echo c1 ;;
+*" ps -a -q traefik") [ "` + label + `" = psfail ] && exit 1; echo c1 ;;
 "inspect --format "*" c1") echo "` + label + `" ;;
 esac
 `
@@ -495,6 +495,57 @@ func TestDockerTraefikKeepsItsMajorVersion(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			if err := in.UpdateComponents(ctx, savedState(t, a), UpdateOptions{Component: c.component, Major: c.major}); err != nil {
+				t.Fatal(err)
+			}
+			data, _ := os.ReadFile(log)
+			var pulls []string
+			for _, l := range strings.Split(string(data), "\n") {
+				if _, args, ok := strings.Cut(l, " pull"); ok {
+					pulls = append(pulls, "pull"+args)
+				}
+			}
+			if got := strings.Join(pulls, ","); got != c.pulled {
+				t.Fatalf("pulled %q, want %q\n%s", got, c.pulled, data)
+			}
+		})
+	}
+}
+
+func TestDockerTraefikHoldWhenLookupsFail(t *testing.T) {
+	digest := "traefik@sha256:" + strings.Repeat("a", 64)
+	cases := []struct {
+		name, image, label, component, pulled string
+		releaseFails                          bool
+	}{
+		{"unknown version held in all", "traefik:latest", "", ComponentAll, "pull crowdsec", false},
+		{"unparsable label held", "traefik:latest", "3.8", ComponentTraefik, "", false},
+		{"container lookup fails", "traefik:latest", "psfail", ComponentTraefik, "", false},
+		{"release lookup fails", "traefik:latest", "v3.8.0", ComponentTraefik, "", true},
+		{"release lookup fails in all", "traefik:latest", "v3.8.0", ComponentAll, "pull crowdsec", true},
+		{"digest pinned pulled", digest, "", ComponentTraefik, "pull traefik", true},
+		{"tag and digest pulled", "traefik:latest@sha256:" + strings.Repeat("b", 64), "", ComponentTraefik, "pull traefik", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			newFakeHost(t)
+			quickUpdates(t)
+			releases("v4.0.0")
+			if c.releaseFails {
+				latestRelease = func(context.Context, string) (string, error) { return "", errors.New("offline") }
+			}
+			log := fakeTraefikDocker(t, c.label)
+			a := answers.Defaults(answers.ModeFull)
+			a.Dir = t.TempDir()
+			a.Finalize()
+			compose := "services:\n  traefik:\n    image: " + c.image + "\n  crowdsec:\n    image: crowdsecurity/crowdsec:latest\n"
+			if err := os.WriteFile(filepath.Join(a.Dir, "docker-compose.yml"), []byte(compose), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			in := quiet()
+			in.Compose = []string{"docker", "compose"}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := in.UpdateComponents(ctx, savedState(t, a), UpdateOptions{Component: c.component}); err != nil {
 				t.Fatal(err)
 			}
 			data, _ := os.ReadFile(log)
