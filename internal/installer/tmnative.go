@@ -52,7 +52,7 @@ func hostStat(path string) (pathInfo, error) {
 	if !errors.Is(err, fs.ErrPermission) || host.IsRoot() {
 		return pathInfo{}, err
 	}
-	out, perr := outputCmd(host.Privileged(context.Background(), "stat", "-c", "%u %g %a %F", "--", path))
+	out, perr := outputCmd(host.Privileged(context.Background(), "stat", "-c", "%u %g %f", "--", path))
 	if perr != nil {
 		if strings.Contains(perr.Error(), "No such file") {
 			return pathInfo{}, fs.ErrNotExist
@@ -63,17 +63,18 @@ func hostStat(path string) (pathInfo, error) {
 }
 
 func parseStat(out string) (pathInfo, error) {
-	f := strings.SplitN(strings.TrimSpace(out), " ", 4)
-	if len(f) != 4 {
+	f := strings.Fields(out)
+	if len(f) != 3 {
 		return pathInfo{}, fmt.Errorf("unexpected stat output %q", out)
 	}
 	uid, err1 := strconv.ParseUint(f[0], 10, 32)
 	gid, err2 := strconv.ParseUint(f[1], 10, 32)
-	perm, err3 := strconv.ParseUint(f[2], 8, 32)
+	mode, err3 := strconv.ParseUint(f[2], 16, 32)
 	if err1 != nil || err2 != nil || err3 != nil {
 		return pathInfo{}, fmt.Errorf("unexpected stat output %q", out)
 	}
-	return pathInfo{UID: uint32(uid), GID: uint32(gid), Perm: fs.FileMode(perm) & fs.ModePerm, Dir: f[3] == "directory", Link: f[3] == "symbolic link", Regular: f[3] == "regular file" || f[3] == "regular empty file"}, nil
+	kind := mode & syscall.S_IFMT
+	return pathInfo{UID: uint32(uid), GID: uint32(gid), Perm: fs.FileMode(mode) & fs.ModePerm, Dir: kind == syscall.S_IFDIR, Link: kind == syscall.S_IFLNK, Regular: kind == syscall.S_IFREG}, nil
 }
 
 func allows(info pathInfo, uid, gid uint32, bits fs.FileMode) bool {

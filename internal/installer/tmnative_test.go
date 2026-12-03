@@ -302,11 +302,11 @@ func TestNativeTraefikInputNeverRoot(t *testing.T) {
 }
 
 func TestParseStatAndAllows(t *testing.T) {
-	info, err := parseStat("60003 60003 750 directory\n")
+	info, err := parseStat("60003 60003 41e8\n")
 	if err != nil || !info.Dir || info.Perm != 0o750 {
 		t.Fatalf("%+v %v", info, err)
 	}
-	for out, regular := range map[string]bool{"0 0 644 regular file": true, "0 0 600 regular empty file": true, "0 0 777 symbolic link": false, "0 0 755 directory": false} {
+	for out, regular := range map[string]bool{"0 0 81a4": true, "0 0 8180": true, "0 0 a1ff": false, "0 0 41ed": false, "0 0 11b6": false, "0 0 c1ed": false} {
 		if got, err := parseStat(out); err != nil || got.Regular != regular {
 			t.Errorf("%q: %+v %v", out, got, err)
 		}
@@ -319,6 +319,19 @@ func TestParseStatAndAllows(t *testing.T) {
 	}
 	if _, err := parseStat("x y z"); err == nil {
 		t.Fatal("bad stat output accepted")
+	}
+	for _, out := range []string{"0 0 755 directory", "0 0 644 Normale Datei", "0 0 755 r\u00e9pertoire", "0 0", "0 0 zz"} {
+		if _, err := parseStat(out); err == nil {
+			t.Errorf("%q accepted", out)
+		}
+	}
+	link, err := parseStat("0 0 a1ff")
+	if err != nil || !link.Link || link.Dir || link.Regular || link.Perm != 0o777 {
+		t.Fatalf("symlink misread: %+v %v", link, err)
+	}
+	dir, err := parseStat("0 0 43fd")
+	if err != nil || !dir.Dir || dir.Perm != 0o775 {
+		t.Fatalf("sticky directory misread: %+v %v", dir, err)
 	}
 }
 

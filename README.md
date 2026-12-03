@@ -191,7 +191,8 @@ access: {port: "5955"}
 |---|---|
 | `access.port` | Port on 127.0.0.1, `1` to `65535`, digits only, default `5000`. `access.via_traefik` does not apply |
 | `config.dir`, `config.path`, mount paths | Clean absolute paths, no `..`, `:` or `%` |
-| `restart.traefik_service` | A service name: `traefik` or `traefik.service` |
+| `restart.traefik_service` | A service unit: `traefik`, `traefik.service`, `traefik@main`, `traefik.v3.service`. No other unit types (`.timer`, `.target`, `.socket`) |
+| `network.traefik_api_port` | `1` to `65535`, digits only |
 | `restart.method` | `poison-pill` or `none`. `restart.signal_file` defaults to `/var/lib/traefik-manager/signals/restart.sig` |
 | `crowdsec.mode` | `connect` or `none`. `crowdsec.machine_id` defaults to `traefik-manager` when `CROWDSEC_MACHINE_PASSWORD` is set |
 | `tls.method` | The route uses the TLS entry point and resolver of the Traefik static config. When none is found: `websecure` and `letsencrypt` with `tls.method: http`, `web` without |
@@ -204,6 +205,7 @@ access: {port: "5955"}
 | Any of them, writable by every user, or a symbolic link | Refuses |
 | `./config`, `./backups` | Gives them to `traefik-manager` when tm creates them, leaves existing ones as they are |
 | `traefik.yml`, `acme.json`, access log | Must exist as regular files, refuses otherwise (`--dry-run` warns). Warns when `traefik-manager` cannot use them |
+| Parent directories of `traefik.yml`, `acme.json`, access log | Keep them owned by root and not writable by other users: tm checks the files, not their parents |
 | `traefik-restart.path`, `.service` | Written only when missing, then enabled |
 
 | Know before use | |

@@ -67,7 +67,20 @@ func TestNativeTraefikRefusesBadInput(t *testing.T) {
 		{"port too high", func(a *Answers) { a.Access.Port = "65536" }, "access.port"},
 		{"port with space", func(a *Answers) { a.Access.Port = "5955 " }, "access.port"},
 		{"timer unit", func(a *Answers) { a.Restart.TraefikService = "traefik.timer" }, "restart.traefik_service"},
-		{"template unit", func(a *Answers) { a.Restart.TraefikService = "traefik@main.service" }, "restart.traefik_service"},
+		{"target unit", func(a *Answers) { a.Restart.TraefikService = "traefik.target" }, "restart.traefik_service"},
+		{"socket unit", func(a *Answers) { a.Restart.TraefikService = "traefik.socket" }, "restart.traefik_service"},
+		{"path unit", func(a *Answers) { a.Restart.TraefikService = "traefik-restart.path" }, "restart.traefik_service"},
+		{"timer before service", func(a *Answers) { a.Restart.TraefikService = "traefik.timer.service" }, "restart.traefik_service"},
+		{"template without instance", func(a *Answers) { a.Restart.TraefikService = "traefik@.service" }, "restart.traefik_service"},
+		{"bare template", func(a *Answers) { a.Restart.TraefikService = "traefik@" }, "restart.traefik_service"},
+		{"two at signs", func(a *Answers) { a.Restart.TraefikService = "traefik@a@b" }, "restart.traefik_service"},
+		{"slash in service", func(a *Answers) { a.Restart.TraefikService = "../traefik" }, "restart.traefik_service"},
+		{"space in service", func(a *Answers) { a.Restart.TraefikService = "traefik main" }, "restart.traefik_service"},
+		{"quote in service", func(a *Answers) { a.Restart.TraefikService = "traefik\"" }, "restart.traefik_service"},
+		{"semicolon in service", func(a *Answers) { a.Restart.TraefikService = "traefik;reboot" }, "restart.traefik_service"},
+		{"service too long", func(a *Answers) { a.Restart.TraefikService = "t" + strings.Repeat("x", 250) }, "restart.traefik_service"},
+		{"signed api port", func(a *Answers) { a.Network.TraefikAPIPort = "+8080" }, "network.traefik_api_port"},
+		{"leading zero api port", func(a *Answers) { a.Network.TraefikAPIPort = "08080" }, "network.traefik_api_port"},
 		{"specifier in service", func(a *Answers) { a.Restart.TraefikService = "traefik%i" }, "restart.traefik_service"},
 		{"dotted service", func(a *Answers) { a.Restart.TraefikService = "traefik.service.d" }, "restart.traefik_service"},
 		{"dash service", func(a *Answers) { a.Restart.TraefikService = "-traefik" }, "restart.traefik_service"},
@@ -119,7 +132,7 @@ func TestDockerTraefikKeepsItsDefaults(t *testing.T) {
 }
 
 func TestNativeTraefikAcceptsServiceAndPortForms(t *testing.T) {
-	for _, svc := range []string{"traefik", "traefik.service", "traefik-v3", "my_traefik.service"} {
+	for _, svc := range []string{"traefik", "traefik.service", "traefik-v3", "my_traefik.service", "traefik@main", "traefik@main.service", "traefik.v3", "traefik.v3.service", "srv.traefik@edge-1.service"} {
 		for _, p := range []string{"1", "5955", "65535"} {
 			a := nativeTraefik()
 			a.Finalize()
