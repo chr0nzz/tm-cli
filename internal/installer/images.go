@@ -16,11 +16,18 @@ func customImageReport(st *state.State, images map[string]string) (ComponentRepo
 	if st.Mode.IsAgent() {
 		name = "Agent"
 	}
-	installed := a.AppImageRef()
+	installed := shownAppImage(a)
 	if _, img := composeService(images, appName(st)); img != "" {
 		installed = img
 	}
-	return ComponentReport{Name: name, Installed: installed, Note: "custom image, not the public release, tm update pulls " + a.AppImageRef() + " again"}, true
+	return ComponentReport{Name: name, Installed: installed, Note: "custom image, not the public release, tm update pulls " + shownAppImage(a) + " again"}, true
+}
+
+func shownAppImage(a *answers.Answers) string {
+	if a.ValidateImages() != nil {
+		return "invalid image in tm-state"
+	}
+	return a.AppImageRef()
 }
 
 func imageSourceChanged(prev, next *answers.Answers) bool {
@@ -32,7 +39,7 @@ func (in *Installer) pullApp(ctx context.Context, st *state.State) error {
 	if svc == "" {
 		return nil
 	}
-	in.UI.Step("Pulling " + st.Answers.AppImageRef())
+	in.UI.Step("Pulling " + shownAppImage(&st.Answers))
 	return in.compose(ctx, st.Dir, "pull", svc)
 }
 

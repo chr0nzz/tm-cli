@@ -695,7 +695,7 @@ func channelLabel(a *answers.Answers) string {
 		label = ui.WarnStyle.Render("beta") + "  " + ui.MutedStyle.Render("tracks the next release")
 	}
 	if a.Images.Custom() {
-		label += "  " + ui.WarnStyle.Render("custom image "+a.AppImageRef()) + "  " + ui.MutedStyle.Render("not the public release")
+		label += "  " + ui.WarnStyle.Render("custom image "+shownAppImage(a)) + "  " + ui.MutedStyle.Render("not the public release")
 	}
 	return label
 }
