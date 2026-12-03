@@ -113,7 +113,6 @@ func (in *Installer) Services(ctx context.Context, st *state.State) []ServiceSta
 	var out []ServiceStatus
 	switch st.Mode {
 	case answers.ModeFullNative:
-		out = append(out, ServiceStatus{Name: traefikUnit + ".service", Status: unitStatus(ctx, traefikUnit)})
 		out = append(out, ServiceStatus{Name: nativeUnit + ".service", Status: unitStatus(ctx, nativeUnit)})
 		if a.UsesRestart() {
 			out = append(out, ServiceStatus{Name: restartPathUnit, Status: unitStatus(ctx, restartPathUnit)})
@@ -131,10 +130,38 @@ func (in *Installer) Services(ctx context.Context, st *state.State) []ServiceSta
 			out = append(out, ServiceStatus{Name: name, Status: status, Image: image})
 		}
 	}
-	if st.Mode.IsSystemd() && a.CrowdSec.Mode == answers.CrowdSecInstall {
-		out = append(out, ServiceStatus{Name: crowdsecUnit + ".service", Status: unitStatus(ctx, crowdsecUnit)})
+	if st.Mode.IsSystemd() {
+		var units []string
+		if u := managedTraefikUnit(st); u != "" {
+			units = append(units, u)
+		}
+		if u := managedCrowdSecUnit(st); u != "" {
+			units = append(units, u)
+		}
+		var extra []ServiceStatus
+		for _, u := range units {
+			extra = append(extra, ServiceStatus{Name: u + ".service", Status: unitStatus(ctx, u)})
+		}
+		out = append(extra, out...)
 	}
 	return out
+}
+
+func managedTraefikUnit(st *state.State) string {
+	if st.Traefik != nil && st.Traefik.Unit != "" {
+		return st.Traefik.Unit
+	}
+	if st.Mode == answers.ModeFullNative {
+		return traefikUnit
+	}
+	return ""
+}
+
+func managedCrowdSecUnit(st *state.State) string {
+	if c := crowdsecRecord(st); c != nil && c.Unit != "" {
+		return c.Unit
+	}
+	return ""
 }
 
 func unitStatus(ctx context.Context, unit string) string {
@@ -399,6 +426,17 @@ func (in *Installer) Control(ctx context.Context, st *state.State, action, servi
 		}
 		if st.Mode == answers.ModeFullNative {
 			units = []string{traefikUnit, nativeUnit}
+		}
+		if action == "restart" {
+			app := units[len(units)-1]
+			units = nil
+			if u := managedCrowdSecUnit(st); u != "" {
+				units = append(units, u)
+			}
+			if u := managedTraefikUnit(st); u != "" {
+				units = append(units, u)
+			}
+			units = append(units, app)
 		}
 		if service != "" {
 			units = []string{service}
