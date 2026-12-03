@@ -70,7 +70,7 @@ func DetectNativeTraefik(unitName string) (*NativeTraefik, error) {
 	if unitName == "" {
 		unitName = "traefik"
 	}
-	if strings.ContainsAny(unitName, "/\x00") || strings.HasPrefix(unitName, ".") || strings.HasSuffix(unitName, "@") {
+	if strings.ContainsAny(unitName, "/\x00") || strings.HasPrefix(unitName, ".") || strings.HasSuffix(unitName, "@") || !answers.ValidServiceName(unitName) {
 		return nil, fmt.Errorf("%q is not a unit name", unitName)
 	}
 	unitPath, data, ok := findUnit(unitName)
