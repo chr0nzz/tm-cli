@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -415,6 +416,9 @@ func (in *Installer) Logs(ctx context.Context, st *state.State, service string, 
 }
 
 func (in *Installer) Control(ctx context.Context, st *state.State, action, service string) error {
+	if in.AppOnly && !st.Mode.IsSystemd() {
+		return errors.New("--app-only applies to Linux service and agent binary installs: run tm restart <service>")
+	}
 	if err := in.prepare(st); err != nil {
 		return err
 	}
@@ -428,26 +432,32 @@ func (in *Installer) Control(ctx context.Context, st *state.State, action, servi
 			units = []string{traefikUnit, nativeUnit}
 		}
 		if action == "restart" {
-			app := units[len(units)-1]
-			units = nil
-			if u := managedCrowdSecUnit(st); u != "" {
-				units = append(units, u)
+			units = []string{units[len(units)-1]}
+			if !in.AppOnly {
+				if u := managedTraefikUnit(st); u != "" {
+					units = append(units, u)
+				}
+				if u := managedCrowdSecUnit(st); u != "" {
+					units = append(units, u)
+				}
 			}
-			if u := managedTraefikUnit(st); u != "" {
-				units = append(units, u)
-			}
-			units = append(units, app)
 		}
 		if service != "" {
 			units = []string{service}
 		}
+		var errs []error
 		for _, unit := range units {
 			if err := host.Systemctl(ctx, action, unit); err != nil {
-				return err
+				if action != "restart" {
+					return err
+				}
+				in.UI.Warn("could not restart " + unit + ": " + err.Error())
+				errs = append(errs, fmt.Errorf("%s: %w", unit, err))
+				continue
 			}
 			in.UI.OK(unit + " " + pastTense(action))
 		}
-		return nil
+		return errors.Join(errs...)
 	default:
 		args := []string{action}
 		if service != "" {

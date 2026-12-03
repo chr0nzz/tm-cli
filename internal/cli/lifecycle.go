@@ -167,11 +167,15 @@ func newLogsCmd() *cobra.Command {
 }
 
 func newControlCmd(action, short string) *cobra.Command {
-	return &cobra.Command{
+	var appOnly bool
+	cmd := &cobra.Command{
 		Use:   action + " [service]",
 		Short: short,
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if appOnly && len(args) == 1 {
+				return errors.New("--app-only cannot be combined with a service name")
+			}
 			ctx, cancel := signalContext()
 			defer cancel()
 			u := ui.New()
@@ -183,9 +187,15 @@ func newControlCmd(action, short string) *cobra.Command {
 			if len(args) == 1 {
 				service = args[0]
 			}
-			return newInstaller(u, false).Control(ctx, st, action, service)
+			inst := newInstaller(u, false)
+			inst.AppOnly = appOnly
+			return inst.Control(ctx, st, action, service)
 		},
 	}
+	if action == "restart" {
+		cmd.Flags().BoolVar(&appOnly, "app-only", false, "restart only the app, not the Traefik and CrowdSec units tm manages")
+	}
+	return cmd
 }
 
 func newPasswordCmd() *cobra.Command {
