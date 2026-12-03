@@ -815,8 +815,7 @@ var (
 	legoRe       = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 	emailRe      = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._%+-]*@[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$`)
 	envNameRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	tcpHostRe    = regexp.MustCompile(`^tcp://([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\]):([0-9]{1,5})$`)
-	unixHostRe   = regexp.MustCompile(`^unix:///[A-Za-z0-9._/-]*[A-Za-z0-9._-]$`)
+	tcpHostRe    = regexp.MustCompile(`^tcp://([A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_])?|\[[0-9A-Fa-f:.]+\]):([0-9]{1,5})$`)
 	composeVarRe = regexp.MustCompile(`\$[A-Za-z_{]`)
 )
 
@@ -825,7 +824,7 @@ func ValidDockerHost(v string) error {
 		if strings.HasPrefix(m[1], "[") {
 			ip := net.ParseIP(strings.Trim(m[1], "[]"))
 			if ip == nil || ip.To4() != nil {
-				return fmt.Errorf("must be tcp://host:port or unix:///path, got %q", v)
+				return fmt.Errorf("must be tcp://host:port, got %q", v)
 			}
 		}
 		if n, err := strconv.Atoi(m[3]); err != nil || n < 1 || n > 65535 {
@@ -833,15 +832,10 @@ func ValidDockerHost(v string) error {
 		}
 		return nil
 	}
-	if unixHostRe.MatchString(v) {
-		for _, seg := range strings.Split(strings.TrimPrefix(v, "unix://"), "/") {
-			if seg == ".." || seg == "." {
-				return fmt.Errorf("must be an absolute socket path without . or .., got %q", v)
-			}
-		}
-		return nil
+	if strings.HasPrefix(v, "unix:") {
+		return fmt.Errorf("cannot be a unix socket, use restart.method: socket for the local Docker socket")
 	}
-	return fmt.Errorf("must be tcp://host:port or unix:///path, got %q", v)
+	return fmt.Errorf("must be tcp://host:port, got %q", v)
 }
 
 func yamlPlainSafe(field, value string) error {

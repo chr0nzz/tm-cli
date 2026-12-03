@@ -119,7 +119,7 @@ crowdsec:
 
 `mounts.certs_writable: true` lets the Certs tab remove certificates: `acme.json` is mounted read-write and a `restart.method` is required, because Traefik only reads it at startup. Not available for `tm-native`.
 
-`restart.docker_host` (with `restart.method: proxy`) takes `tcp://host:port` or `unix:///path/to/docker.sock`, default `tcp://socket-proxy:2375`.
+`restart.docker_host` (with `restart.method: proxy`) takes `tcp://host:port`, default `tcp://socket-proxy:2375`. For the local Docker socket use `restart.method: socket`.
 
 | Value | Refused |
 |---|---|

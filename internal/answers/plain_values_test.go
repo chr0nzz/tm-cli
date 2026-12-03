@@ -21,8 +21,8 @@ func TestDockerHostAcceptsRealValues(t *testing.T) {
 		"tcp://docker-proxy.lan:2376",
 		"tcp://[::1]:2375",
 		"tcp://[fd00::5]:65535",
-		"unix:///var/run/docker.sock",
-		"unix:///run/user/1000/docker.sock",
+		"tcp://socket_proxy:2375",
+		"tcp://my_proxy.lan_x:2375",
 	} {
 		a := proxyAgent()
 		a.Restart.DockerHost = v
@@ -198,6 +198,30 @@ func TestDNSVarsRefuseCommentsAndInterpolation(t *testing.T) {
 		a.Finalize()
 		if err := a.Validate(); err != nil {
 			t.Errorf("tls.vars value %q: %v", v, err)
+		}
+	}
+}
+
+func TestDockerHostRefusesUnixSocket(t *testing.T) {
+	for _, v := range []string{"unix:///var/run/docker.sock", "unix:///run/user/1000/docker.sock"} {
+		a := proxyAgent()
+		a.Restart.DockerHost = v
+		err := a.Validate()
+		if err == nil || !strings.Contains(err.Error(), "use restart.method: socket for the local Docker socket") {
+			t.Errorf("%q: err = %v", v, err)
+		}
+	}
+}
+
+func TestDockerHostUnderscoreEdges(t *testing.T) {
+	for _, v := range []string{"tcp://_:2375", "tcp://socket_proxy_:2375", "tcp://a_b:2375"} {
+		if err := ValidDockerHost(v); err != nil {
+			t.Errorf("%q: %v", v, err)
+		}
+	}
+	for _, v := range []string{"tcp://-x:2375", "tcp://x-:2375", "tcp://.x:2375", "tcp://x$y:2375"} {
+		if err := ValidDockerHost(v); err == nil {
+			t.Errorf("expected %q to be refused", v)
 		}
 	}
 }
