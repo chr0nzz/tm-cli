@@ -27,9 +27,11 @@ type Output struct {
 }
 
 type Input struct {
-	Answers *answers.Answers
-	User    string
-	Static  Static
+	Answers       *answers.Answers
+	User          string
+	Static        Static
+	ContainerUser string
+	Routing       Routing
 }
 
 const (
@@ -64,6 +66,9 @@ func Render(in Input) (*Output, error) {
 	case answers.ModeFullNative:
 		return renderFullNative(a, plan)
 	case answers.ModeTMDocker:
+		if a.NativeTraefik() {
+			return renderTMDockerNative(a, plan, in)
+		}
 		return renderTMDocker(a, plan)
 	case answers.ModeTMNative:
 		return renderTMNative(a, in.User, plan)

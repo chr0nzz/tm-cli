@@ -57,7 +57,13 @@ func (in *Installer) Install(ctx context.Context, a *answers.Answers, opts Optio
 	if err != nil {
 		return nil, err
 	}
-	out, err := render.Render(render.Input{Answers: a, User: user, Static: static})
+	input := render.Input{Answers: a, User: user, Static: static}
+	if a.NativeTraefik() {
+		if input.ContainerUser, input.Routing, err = in.nativeTraefikInput(ctx, a, opts.DryRun); err != nil {
+			return nil, err
+		}
+	}
+	out, err := render.Render(input)
 	if err != nil {
 		return nil, err
 	}

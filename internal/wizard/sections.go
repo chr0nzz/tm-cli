@@ -367,6 +367,17 @@ func (w *wizard) tmdGeneral() error {
 
 func (w *wizard) tmdNetwork() error {
 	a := w.a
+	err := w.groups(huh.NewGroup(selectOne("How is Traefik running on this server?", &a.Restart.TraefikSystemd,
+		huh.NewOption("Docker", false),
+		huh.NewOption("Linux service (systemd)", true),
+	)).Description("With a Linux service Traefik, Traefik Manager uses the host network and listens on 127.0.0.1 only."))
+	if err != nil {
+		return err
+	}
+	if a.Restart.TraefikSystemd {
+		a.Network.External = false
+		return w.form(portInput("Traefik API port on 127.0.0.1", &a.Network.TraefikAPIPort))
+	}
 	if err := w.form(confirm("Connect to an existing Traefik Docker network?", &a.Network.External)); err != nil {
 		return err
 	}
@@ -384,6 +395,14 @@ func (w *wizard) tmdNetwork() error {
 
 func (w *wizard) tmdAccess() error {
 	a := w.a
+	if a.Restart.TraefikSystemd {
+		a.Access.ViaTraefik = false
+		a.Access.Port = orDefault(a.Access.Port, "5000")
+		return w.form(
+			portInput("Port on 127.0.0.1", &a.Access.Port),
+			input("Traefik Manager domain (optional, adds a Traefik route)", &a.Hosts.Manager),
+		)
+	}
 	if err := w.form(confirm("Expose via Traefik labels (requires Traefik on same network)?", &a.Access.ViaTraefik)); err != nil {
 		return err
 	}
@@ -397,6 +416,24 @@ func (w *wizard) tmdAccess() error {
 		return err
 	}
 	return w.tlsExisting()
+}
+
+func (w *wizard) tmdConfig() error {
+	a := w.a
+	if err := w.configLayout(); err != nil {
+		return err
+	}
+	if !a.Restart.TraefikSystemd {
+		return nil
+	}
+	if a.Config.Layout == answers.LayoutSingle {
+		a.Config.Path = orDefault(a.Config.Path, answers.NativeDynamicPath)
+		return w.form(pathInput("Path to Traefik dynamic config file", &a.Config.Path))
+	}
+	if a.Config.Dir == "" || a.Config.Dir == "/etc/traefik/conf.d" {
+		a.Config.Dir = answers.NativeTraefikDynamicDir
+	}
+	return w.form(pathInput("Path to Traefik dynamic config directory", &a.Config.Dir))
 }
 
 func (w *wizard) tmdMounts() error {
@@ -415,6 +452,17 @@ func (w *wizard) tmdMounts() error {
 	if !a.UsesRestart() {
 		a.Restart.Method = answers.RestartNone
 		return nil
+	}
+	if a.Restart.TraefikSystemd {
+		a.Restart.Method = answers.RestartPoisonPill
+		a.Restart.TraefikService = orDefault(a.Restart.TraefikService, "traefik")
+		if a.Restart.SignalFile == "" || a.Restart.SignalFile == answers.DefaultSignalFile {
+			a.Restart.SignalFile = answers.DefaultNativeSignalFile
+		}
+		return w.form(
+			requiredInput("Traefik service name", &a.Restart.TraefikService, "a service name is required"),
+			pathInput("Signal file path", &a.Restart.SignalFile),
+		)
 	}
 	return w.restartMethodDocker(true)
 }

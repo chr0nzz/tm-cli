@@ -1,0 +1,20 @@
+http:
+  routers:
+    traefik-manager:
+      rule: "Host(`{{ .Host }}`)"
+      entryPoints:
+        - {{ .EntryPoint }}
+      service: traefik-manager
+{{- if .TLS }}
+{{- if .Resolver }}
+      tls:
+        certResolver: {{ .Resolver }}
+{{- else }}
+      tls: {}
+{{- end }}
+{{- end }}
+  services:
+    traefik-manager:
+      loadBalancer:
+        servers:
+          - url: "{{ .URL }}"

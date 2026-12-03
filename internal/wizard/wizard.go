@@ -57,7 +57,7 @@ func sectionsFor(mode answers.Mode) []section {
 			sec("general", "General", (*wizard).tmdGeneral),
 			sec("network", "Network", (*wizard).tmdNetwork),
 			sec("access", "Access", (*wizard).tmdAccess),
-			sec("config", "Dynamic config", (*wizard).configLayout),
+			sec("config", "Dynamic config", (*wizard).tmdConfig),
 			sec("mounts", "Optional mounts", (*wizard).tmdMounts),
 			sec("crowdsec", "CrowdSec", (*wizard).tmdCrowdSec),
 		}

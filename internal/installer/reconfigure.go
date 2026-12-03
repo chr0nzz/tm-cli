@@ -52,7 +52,17 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 			}
 		}
 	}
-	out, err := render.Render(render.Input{Answers: a, User: user, Static: static})
+	input := render.Input{Answers: a, User: user, Static: static}
+	var created []string
+	if a.NativeTraefik() {
+		if input.ContainerUser, input.Routing, err = in.nativeTraefikInput(ctx, a, false); err != nil {
+			return err
+		}
+		if created, err = in.prepareNativeTraefik(ctx, a); err != nil {
+			return err
+		}
+	}
+	out, err := render.Render(input)
 	if err != nil {
 		return err
 	}
@@ -207,6 +217,14 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 		}
 		in.UI.OK("tma restarted")
 	default:
+		if a.NativeTraefik() {
+			if err := in.ownCreated(ctx, created); err != nil {
+				return err
+			}
+			if err := in.enableRestartWatcher(ctx, a); err != nil {
+				return err
+			}
+		}
 		in.UI.Step("Applying changes")
 		args := []string{"up", "-d"}
 		if len(foreign) == 0 {
