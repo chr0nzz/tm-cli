@@ -177,3 +177,16 @@ func TestStaticRouting(t *testing.T) {
 		}
 	}
 }
+
+func TestTMDockerNativeTraefikUsesTheCustomImage(t *testing.T) {
+	a := nativeTraefikAnswers(t)
+	a.Images = answers.Images{Registry: "registry.example.test", Tag: "dev"}
+	if err := a.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	out := renderNative(t, a, Routing{})
+	f, _ := findFile(out, "docker-compose.yml")
+	if !strings.Contains(f.Content, "    image: registry.example.test/traefik-manager:dev\n") {
+		t.Fatalf("custom registry and tag not applied:\n%s", f.Content)
+	}
+}
