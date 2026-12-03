@@ -249,14 +249,13 @@ func TestFinishUpdateSavesPrintsTheStatusAndFails(t *testing.T) {
 	}
 }
 
-func TestAppOnlyFlag(t *testing.T) {
-	_, err := run(t, "restart", "--app-only", "traefik")
-	if err == nil || !strings.Contains(err.Error(), "cannot be combined") {
-		t.Fatalf("expected a refusal, got %v", err)
-	}
-	for _, action := range []string{"start", "stop"} {
+func TestControlTakesOneTargetAndNoAppOnlyFlag(t *testing.T) {
+	for _, action := range []string{"restart", "start", "stop"} {
 		if _, err := run(t, action, "--app-only"); err == nil || !strings.Contains(err.Error(), "unknown flag") {
 			t.Fatalf("%s accepted --app-only: %v", action, err)
+		}
+		if _, err := run(t, action, "traefik", "crowdsec"); err == nil || !strings.Contains(err.Error(), "at most 1 arg") {
+			t.Fatalf("%s accepted two targets: %v", action, err)
 		}
 	}
 }

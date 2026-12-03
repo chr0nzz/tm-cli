@@ -415,10 +415,7 @@ func (in *Installer) Logs(ctx context.Context, st *state.State, service string, 
 	}
 }
 
-func (in *Installer) Control(ctx context.Context, st *state.State, action, service string) error {
-	if in.AppOnly && !st.Mode.IsSystemd() {
-		return errors.New("--app-only applies to Linux service and agent binary installs: run tm restart <service>")
-	}
+func (in *Installer) Control(ctx context.Context, st *state.State, action, target string) error {
 	if err := in.prepare(st); err != nil {
 		return err
 	}
@@ -433,17 +430,19 @@ func (in *Installer) Control(ctx context.Context, st *state.State, action, servi
 		}
 		if action == "restart" {
 			units = []string{units[len(units)-1]}
-			if !in.AppOnly {
-				if u := managedTraefikUnit(st); u != "" {
-					units = append(units, u)
-				}
-				if u := managedCrowdSecUnit(st); u != "" {
-					units = append(units, u)
-				}
+			if u := managedTraefikUnit(st); u != "" {
+				units = append(units, u)
+			}
+			if u := managedCrowdSecUnit(st); u != "" {
+				units = append(units, u)
 			}
 		}
-		if service != "" {
-			units = []string{service}
+		if target != "" {
+			unit, err := systemdTarget(st, action, target)
+			if err != nil {
+				return err
+			}
+			units = []string{unit}
 		}
 		var errs []error
 		for _, unit := range units {
@@ -459,6 +458,14 @@ func (in *Installer) Control(ctx context.Context, st *state.State, action, servi
 		}
 		return errors.Join(errs...)
 	default:
+		service := ""
+		if target != "" {
+			s, err := in.dockerTarget(ctx, st, action, target)
+			if err != nil {
+				return err
+			}
+			service = s
+		}
 		args := []string{action}
 		if service != "" {
 			args = append(args, service)
@@ -472,13 +479,140 @@ func (in *Installer) Control(ctx context.Context, st *state.State, action, servi
 		if err := in.compose(ctx, st.Dir, args...); err != nil {
 			return err
 		}
-		target := "services"
+		done := "services"
 		if service != "" {
-			target = service
+			done = service
 		}
-		in.UI.OK(target + " " + pastTense(action))
+		in.UI.OK(done + " " + pastTense(action))
 		return nil
 	}
+}
+
+func appTargetWord(st *state.State) string {
+	if st.Mode.IsAgent() {
+		return "tma"
+	}
+	return "tm"
+}
+
+func wrongAppTarget(st *state.State, action, target string) error {
+	if st.Mode.IsAgent() {
+		return fmt.Errorf("%s is Traefik Manager, this is an agent install: run tm %s tma", target, action)
+	}
+	return fmt.Errorf("%s is the agent, this is a Traefik Manager install: run tm %s tm", target, action)
+}
+
+func notManaged(action, target string) error {
+	name := map[string]string{"traefik": "Traefik", "crowdsec": "CrowdSec"}[target]
+	return fmt.Errorf("tm does not manage %s on this install: tm %s %s is not available", name, action, target)
+}
+
+func unknownTarget(action, target string, valid []string) error {
+	return fmt.Errorf("unknown target %q: run tm %s with no target, or one of: %s", target, action, strings.Join(valid, ", "))
+}
+
+func systemdTarget(st *state.State, action, target string) (string, error) {
+	word := strings.TrimSuffix(target, ".service")
+	app := nativeUnit
+	if st.Mode == answers.ModeAgentBinary {
+		app = agentUnit
+	}
+	traefik := managedTraefikUnit(st)
+	crowdsec := managedCrowdSecUnit(st)
+	switch word {
+	case "app":
+		return app, nil
+	case "tm", "traefik-manager":
+		if st.Mode.IsAgent() {
+			return "", wrongAppTarget(st, action, target)
+		}
+		return app, nil
+	case "tma", "traefik-manager-agent":
+		if !st.Mode.IsAgent() {
+			return "", wrongAppTarget(st, action, target)
+		}
+		return app, nil
+	case "traefik":
+		if traefik == "" {
+			return "", notManaged(action, word)
+		}
+		return traefik, nil
+	case "crowdsec":
+		if crowdsec == "" {
+			return "", notManaged(action, word)
+		}
+		return crowdsec, nil
+	}
+	valid := []string{appTargetWord(st)}
+	if traefik != "" {
+		valid = append(valid, "traefik")
+		if word == traefik {
+			return traefik, nil
+		}
+	}
+	if crowdsec != "" {
+		valid = append(valid, "crowdsec")
+		if word == crowdsec {
+			return crowdsec, nil
+		}
+	}
+	return "", unknownTarget(action, target, valid)
+}
+
+func (in *Installer) dockerTarget(ctx context.Context, st *state.State, action, target string) (string, error) {
+	names := serviceNames(&st.Answers)
+	app := "traefik-manager"
+	if st.Mode.IsAgent() {
+		app = "traefik-manager-agent"
+	}
+	switch target {
+	case "app":
+		return app, nil
+	case "tm":
+		if st.Mode.IsAgent() {
+			return "", wrongAppTarget(st, action, target)
+		}
+		return app, nil
+	case "tma":
+		if !st.Mode.IsAgent() {
+			return "", wrongAppTarget(st, action, target)
+		}
+		return app, nil
+	case "traefik", "crowdsec":
+		for _, n := range names {
+			if n == target {
+				return target, nil
+			}
+		}
+		return "", notManaged(action, target)
+	}
+	for _, n := range names {
+		if n == target {
+			return target, nil
+		}
+	}
+	out, err := in.composeOutput(ctx, st.Dir, "config", "--services")
+	if err != nil {
+		return target, nil
+	}
+	services := strings.Fields(out)
+	for _, n := range services {
+		if n == target {
+			return target, nil
+		}
+	}
+	valid := []string{appTargetWord(st)}
+	for _, n := range names {
+		if n == "traefik" || n == "crowdsec" {
+			valid = append(valid, n)
+		}
+	}
+	for _, n := range services {
+		if n != "traefik" && n != "crowdsec" {
+			valid = append(valid, n)
+		}
+	}
+	return "", unknownTarget(action, target, valid)
 }
 
 func pastTense(action string) string {
