@@ -682,6 +682,24 @@ func TestReconfigureRefusesAChangedRoute(t *testing.T) {
 	}
 }
 
+func TestReconfigureChecksTheRouteBeforeCreatingFolders(t *testing.T) {
+	h, a, route := nativeRouteHost(t)
+	delete(h.paths, "/srv/tm-test-signals")
+	if err := os.WriteFile(route, []byte("http:\n  routers: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st := state.New(a, "test", "docker compose")
+	st.Path = filepath.Join(t.TempDir(), "state.yml")
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{}), Compose: []string{"false"}, Yes: true}
+	err := in.Reconfigure(context.Background(), st, func(*answers.Answers) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "tm did not write it") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(h.created) != 0 || len(h.chowned) != 0 {
+		t.Fatalf("a refused route must leave folders alone: created %v chowned %v", h.created, h.chowned)
+	}
+}
+
 func TestInstallRefusesARouteTmDidNotWrite(t *testing.T) {
 	_, a, route := nativeRouteHost(t)
 	a.Dir = filepath.Join(t.TempDir(), "new")
