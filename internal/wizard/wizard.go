@@ -514,6 +514,14 @@ func nonEmpty(msg string) func(string) error {
 	}
 }
 
+func dockerHost(s string) error {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return errors.New("a docker host is required")
+	}
+	return answers.ValidDockerHost(s)
+}
+
 func validPort(s string) error {
 	n, err := strconv.Atoi(strings.TrimSpace(s))
 	if err != nil || n < 1 || n > 65535 {
