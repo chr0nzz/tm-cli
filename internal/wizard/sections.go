@@ -627,7 +627,7 @@ func (w *wizard) agentRestart() error {
 	case answers.RestartProxy:
 		a.Restart.DockerHost = orDefault(a.Restart.DockerHost, answers.DefaultSocketProxyHost)
 		return w.form(
-			requiredInput("Docker host", &a.Restart.DockerHost, "a docker host is required"),
+			checkedInput("Docker host", &a.Restart.DockerHost, dockerHost),
 			containerInput(&a.Restart.Container),
 		)
 	case answers.RestartPoisonPill:

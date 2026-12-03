@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -812,9 +813,49 @@ var (
 	dockerNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 	unitNameRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@:_.-]*$`)
 	legoRe       = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
-	emailRe      = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
+	emailRe      = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._%+-]*@[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$`)
 	envNameRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	tcpHostRe    = regexp.MustCompile(`^tcp://([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\]):([0-9]{1,5})$`)
+	unixHostRe   = regexp.MustCompile(`^unix:///[A-Za-z0-9._/-]*[A-Za-z0-9._-]$`)
+	composeVarRe = regexp.MustCompile(`\$[A-Za-z_{]`)
 )
+
+func ValidDockerHost(v string) error {
+	if m := tcpHostRe.FindStringSubmatch(v); m != nil {
+		if strings.HasPrefix(m[1], "[") {
+			ip := net.ParseIP(strings.Trim(m[1], "[]"))
+			if ip == nil || ip.To4() != nil {
+				return fmt.Errorf("must be tcp://host:port or unix:///path, got %q", v)
+			}
+		}
+		if n, err := strconv.Atoi(m[3]); err != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("must use a port between 1 and 65535, got %q", v)
+		}
+		return nil
+	}
+	if unixHostRe.MatchString(v) {
+		for _, seg := range strings.Split(strings.TrimPrefix(v, "unix://"), "/") {
+			if seg == ".." || seg == "." {
+				return fmt.Errorf("must be an absolute socket path without . or .., got %q", v)
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("must be tcp://host:port or unix:///path, got %q", v)
+}
+
+func yamlPlainSafe(field, value string) error {
+	if strings.Contains(value, " #") || strings.Contains(value, "\t#") {
+		return fmt.Errorf("%s cannot contain a space followed by #", field)
+	}
+	if strings.Contains(value, "${") {
+		return fmt.Errorf("%s cannot contain ${", field)
+	}
+	if strings.HasSuffix(value, ":") || strings.HasSuffix(value, " ") {
+		return fmt.Errorf("%s cannot end with a colon or a space", field)
+	}
+	return nil
+}
 
 func hasControl(v string) bool {
 	for _, r := range v {
@@ -848,7 +889,7 @@ func absPath(field, value string) error {
 	if strings.Contains(value, ": ") || strings.Contains(value, "'") {
 		return fmt.Errorf("%s contains characters that are not allowed in a path here: %q", field, value)
 	}
-	return nil
+	return yamlPlainSafe(field, value)
 }
 
 func singleLine(field, value string) error {
@@ -889,6 +930,11 @@ func (a *Answers) validateNames() error {
 			return err
 		}
 	}
+	if a.Restart.DockerHost != "" {
+		if err := ValidDockerHost(a.Restart.DockerHost); err != nil {
+			return fmt.Errorf("restart.docker_host %w", err)
+		}
+	}
 	if a.Restart.TraefikSystemd {
 		if err := matches("restart.traefik_service", a.Restart.TraefikService, unitNameRe); err != nil {
 			return err
@@ -913,6 +959,12 @@ func (a *Answers) validateNames() error {
 		}
 		if err := singleLine("tls.vars."+name, v); err != nil {
 			return err
+		}
+		if err := yamlPlainSafe("tls.vars."+name, v); err != nil {
+			return err
+		}
+		if composeVarRe.MatchString(v) {
+			return fmt.Errorf("tls.vars.%s cannot contain $ followed by a name", name)
 		}
 	}
 	for _, name := range a.TLS.SecretVars {
