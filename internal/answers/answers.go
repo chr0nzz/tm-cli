@@ -823,14 +823,14 @@ func (a *Answers) validateNativeTraefik() error {
 	if err := strictPort("access.port", a.Access.Port); err != nil {
 		return fmt.Errorf("%w: with a native Traefik, Traefik Manager listens on 127.0.0.1 only and access.port is just the port", err)
 	}
-	if err := port("network.traefik_api_port", a.Network.TraefikAPIPort); err != nil {
+	if err := strictPort("network.traefik_api_port", a.Network.TraefikAPIPort); err != nil {
 		return err
 	}
 	if a.Access.Port == a.Network.TraefikAPIPort {
 		return fmt.Errorf("access.port %s is the Traefik API port: change access.port", a.Access.Port)
 	}
-	if !serviceNameRe.MatchString(a.Restart.TraefikService) {
-		return fmt.Errorf("restart.traefik_service must be a service name like traefik or traefik.service, got %q", a.Restart.TraefikService)
+	if !serviceName(a.Restart.TraefikService) {
+		return fmt.Errorf("restart.traefik_service must be a service unit like traefik, traefik.service or traefik@main, got %q", a.Restart.TraefikService)
 	}
 	if a.CrowdSec.Mode == CrowdSecInstall {
 		return fmt.Errorf("crowdsec.mode install is not available for tm-docker with a native Traefik: install CrowdSec on the host and use crowdsec.mode connect")
@@ -914,7 +914,7 @@ var (
 	hostnameRe    = regexp.MustCompile(`^\*?[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$`)
 	dockerNameRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 	unitNameRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@:_.-]*$`)
-	serviceNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(\.service)?$`)
+	serviceNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@_.-]{0,250}$`)
 	strictPortRe  = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
 	legoRe        = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 	emailRe       = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
@@ -1091,6 +1091,27 @@ func oneOf(field, value string, allowed ...string) error {
 		}
 	}
 	return fmt.Errorf("%s must be one of %s, got %q", field, strings.Join(allowed, ", "), value)
+}
+
+var unitTypes = map[string]bool{"service": true, "socket": true, "device": true, "mount": true, "automount": true, "swap": true, "target": true, "path": true, "timer": true, "slice": true, "scope": true}
+
+func serviceName(v string) bool {
+	if !serviceNameRe.MatchString(v) {
+		return false
+	}
+	name := strings.TrimSuffix(v, ".service")
+	if name == "" || strings.HasSuffix(name, "@") || strings.HasSuffix(name, ".") || strings.Count(name, "@") > 1 || strings.HasPrefix(name, "@") {
+		return false
+	}
+	if len(name)+len(".service") > 255 {
+		return false
+	}
+	for _, part := range strings.Split(name, ".")[1:] {
+		if unitTypes[part] {
+			return false
+		}
+	}
+	return true
 }
 
 func strictPort(field, value string) error {
