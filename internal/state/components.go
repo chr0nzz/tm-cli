@@ -30,7 +30,7 @@ func (t *NativeTraefik) Check() error {
 	if !answers.ValidServiceName(t.Unit) {
 		return fmt.Errorf("native_traefik.unit %q is not a service unit name", t.Unit)
 	}
-	if !filepath.IsAbs(t.Binary) || filepath.Clean(t.Binary) != t.Binary || filepath.Base(t.Binary) != "traefik" {
+	if !filepath.IsAbs(t.Binary) || filepath.Clean(t.Binary) != t.Binary || filepath.Base(t.Binary) != "traefik" || strings.ContainsAny(t.Binary, "*?[\\\x00\n") {
 		return fmt.Errorf("native_traefik.binary %q must be an absolute path to a file named traefik", t.Binary)
 	}
 	return nil
@@ -92,6 +92,7 @@ func DetectNativeTraefik(unitName string) (*NativeTraefik, error) {
 	if !filepath.IsAbs(bin) {
 		return nil, fmt.Errorf("%s starts %q, tm needs an absolute path to the Traefik binary", unitPath, bin)
 	}
+	bin = filepath.Clean(bin)
 	if !exists(bin) {
 		return nil, fmt.Errorf("%s starts %s, which does not exist", unitPath, bin)
 	}
@@ -110,6 +111,9 @@ func DetectNativeTraefik(unitName string) (*NativeTraefik, error) {
 	}
 	t := &NativeTraefik{Binary: bin, Unit: unitName, ConfigFile: cfg, Adopted: true}
 	t.PingURL = pingURL(cfg, flags)
+	if err := t.Check(); err != nil {
+		return nil, fmt.Errorf("%s: %w", unitPath, err)
+	}
 	return t, nil
 }
 

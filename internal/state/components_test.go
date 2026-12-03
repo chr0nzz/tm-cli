@@ -169,3 +169,23 @@ func TestDetectNativeTraefikRefusesBadUnitNames(t *testing.T) {
 		t.Fatalf("an instance of a template is a unit: %+v %v", tr, err)
 	}
 }
+
+func TestDetectNativeTraefikCleansAndChecksTheBinary(t *testing.T) {
+	root := fakeUnitDirs(t)
+	bin := writeTemp(t, root, "bin/traefik", "binary")
+	writeTemp(t, root, "etc/traefik.service", "[Service]\nExecStart="+filepath.Dir(bin)+"//traefik\n")
+	tr, err := DetectNativeTraefik("")
+	if err != nil || tr.Binary != bin {
+		t.Fatalf("expected %s, got %+v %v", bin, tr, err)
+	}
+	if err := tr.Check(); err != nil {
+		t.Fatalf("a detected record must load again: %v", err)
+	}
+	for _, dir := range []string{"b*n", "b?n", "b[i]n"} {
+		odd := writeTemp(t, root, dir+"/traefik", "binary")
+		writeTemp(t, root, "etc/traefik.service", "[Service]\nExecStart="+odd+"\n")
+		if tr, err := DetectNativeTraefik(""); err == nil || !strings.Contains(err.Error(), "native_traefik.binary") {
+			t.Errorf("%s: expected a refusal, got %+v %v", odd, tr, err)
+		}
+	}
+}
