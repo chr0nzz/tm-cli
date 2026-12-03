@@ -5,6 +5,12 @@ http:
       entryPoints:
         - {{ .EntryPoint }}
       service: traefik-manager
+{{- if .Middlewares }}
+      middlewares:
+{{- range .Middlewares }}
+        - "{{ . }}"
+{{- end }}
+{{- end }}
 {{- if .TLS }}
 {{- if .Resolver }}
       tls:

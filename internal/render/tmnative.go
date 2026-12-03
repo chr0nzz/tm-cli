@@ -81,15 +81,16 @@ type tmNativeView struct {
 }
 
 type routeView struct {
-	Host       string
-	EntryPoint string
-	TLS        bool
-	Resolver   string
-	URL        string
+	Host        string
+	EntryPoint  string
+	TLS         bool
+	Resolver    string
+	URL         string
+	Middlewares []string
 }
 
 func newRouteView(a *answers.Answers, found Routing) routeView {
-	v := routeView{Host: a.Hosts.Manager, URL: "http://" + a.ManagerHostPort()}
+	v := routeView{Host: a.Hosts.Manager, URL: "http://" + a.ManagerHostPort(), Middlewares: a.Access.Middlewares}
 	switch {
 	case found.TLS:
 		v.EntryPoint, v.TLS, v.Resolver = found.EntryPoint, true, found.Resolver
@@ -172,6 +173,9 @@ func renderTMDockerNative(a *answers.Answers, plan BouncerPlan, in Input) (*Outp
 	b.env(a)
 	if a.Config.Layout == answers.LayoutSingle {
 		b.dynamicFile(a.Config.Path, true, dashboardBouncer(a, plan, dashboardView{}))
+	}
+	if err := answers.ValidateMiddlewares("access.middlewares", a.Access.Middlewares); err != nil {
+		return nil, err
 	}
 	if a.Hosts.Manager != "" && a.Config.Layout == answers.LayoutDirectory {
 		b.systemTmpl(filepath.Join(a.Config.Dir, NativeRouteFile), 0o644, "tm-route.yml.tmpl", newRouteView(a, in.Routing))

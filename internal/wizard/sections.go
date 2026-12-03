@@ -398,11 +398,22 @@ func (w *wizard) tmdAccess() error {
 	if a.Restart.TraefikSystemd {
 		a.Access.ViaTraefik = false
 		a.Access.Port = orDefault(a.Access.Port, "5000")
-		return w.form(
+		middlewares := strings.Join(a.Access.Middlewares, ", ")
+		err := w.form(
 			portInput("Port on 127.0.0.1", &a.Access.Port),
 			input("Traefik Manager domain (optional, adds a Traefik route)", &a.Hosts.Manager),
+			middlewaresInput(&middlewares),
 		)
+		if err != nil {
+			return err
+		}
+		a.Access.Middlewares = nil
+		if a.Hosts.Manager != "" {
+			a.Access.Middlewares = answers.ParseMiddlewares(middlewares)
+		}
+		return nil
 	}
+	a.Access.Middlewares = nil
 	if err := w.form(confirm("Expose via Traefik labels (requires Traefik on same network)?", &a.Access.ViaTraefik)); err != nil {
 		return err
 	}

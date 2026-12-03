@@ -587,3 +587,14 @@ func TestTMDockerNativeTraefikReview(t *testing.T) {
 		}
 	}
 }
+
+func TestTMDockerNativeTraefikReviewShowsMiddlewares(t *testing.T) {
+	a := answers.Defaults(answers.ModeTMDocker)
+	a.Restart.TraefikSystemd = true
+	a.Hosts.Manager = "manager.example.test"
+	a.Access.Port = "5955"
+	a.Access.Middlewares = []string{"tailnet-only@file", "headers"}
+	if got := tmdValue(a, "access"); !strings.Contains(got, "middlewares tailnet-only@file,headers") {
+		t.Fatalf("got %q", got)
+	}
+}
