@@ -258,10 +258,11 @@ A Traefik binary update verifies the release checksum, keeps the old binary as `
 
 | Traefik binary update | Rule |
 |---|---|
-| Binary and every parent folder | Owned by root, not writable by group or others, no symbolic link. Refused otherwise |
-| Binary from a package (`dpkg`, `rpm`, `pacman`) | Refused: update it with the package manager |
+| Binary and every parent folder | Owned by root, not writable by group or others, no ACL, no symbolic link. Refused otherwise, before tm runs `traefik version` |
+| `tm status`, `tm update --check` as root | Binary or a parent folder others can change: version shows `unknown (binary not root-owned)` |
+| Binary from a package (`dpkg`, `rpm`, `pacman`) | Refused: update it with the package manager. `/bin` and `/usr/bin` (`/sbin`, `/usr/sbin`) are both checked |
 | Health check | `/ping` only on `127.0.0.0/8`, `::1` or `localhost`. Any other address: the unit must stay active |
-| Recorded unit, package, binary | Service unit names, an absolute path to a file named `traefik`. tm refuses a state file with anything else |
+| Recorded unit, package, binary | Service unit names, a clean absolute path to a file named `traefik`, no `*`, `?`, `[`. Anything else: tm warns, ignores the record and treats the component as not managed. Run `tm update traefik --adopt` or `tm update crowdsec --adopt` to record it again |
 
 `tm update` exits with an error when the app it just updated is not running, keeps restarting, or stopped answering on its own port. It waits up to 90 seconds, saves its state and prints the status first, and rolls nothing back: check `tm logs`. An app that runs but that tm cannot reach is not an error.
 
