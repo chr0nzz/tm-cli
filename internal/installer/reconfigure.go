@@ -107,10 +107,10 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 		if f.CreateOnly || f.Fill || f.Untracked || f.Path == ".env" {
 			continue
 		}
-		if !changed[f.Path] {
+		full := resolvePath(st.Dir, f.Path)
+		if !askOverwrite(changed[f.Path], full) {
 			continue
 		}
-		full := resolvePath(st.Dir, f.Path)
 		ok, err := in.confirm(fmt.Sprintf("%s was modified outside tm since it was written. Overwrite it? (a backup is kept)", f.Path), false)
 		if err != nil {
 			return err
@@ -305,6 +305,9 @@ func (in *Installer) backup(a *answers.Answers, path string) error {
 		return host.WriteFile(dest, data, mode)
 	}
 	data, err := host.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -426,4 +429,8 @@ func putEnvLine(into map[string]string, line string, only map[string]bool) {
 		return
 	}
 	into[k] = strings.Trim(v, `"'`)
+}
+
+func askOverwrite(changed bool, path string) bool {
+	return changed && host.Exists(path)
 }
