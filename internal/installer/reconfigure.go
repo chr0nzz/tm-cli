@@ -78,9 +78,6 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 		if input.ContainerUser, input.Routing, err = in.nativeTraefikInput(ctx, a, false); err != nil {
 			return err
 		}
-		if created, err = in.prepareNativeTraefik(ctx, a); err != nil {
-			return err
-		}
 	}
 	out, err := render.Render(input)
 	if err != nil {
@@ -88,6 +85,9 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 	}
 	if a.NativeTraefik() {
 		if err := in.guardNativeRoute(a, st.OwnedFiles, out, false); err != nil {
+			return err
+		}
+		if created, err = in.prepareNativeTraefik(ctx, a); err != nil {
 			return err
 		}
 	}

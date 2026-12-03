@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -37,6 +40,7 @@ var (
 	fetchTraefik   = ghrelease.FetchTraefikBinary
 	detectTraefik  = state.DetectNativeTraefik
 	detectCrowdSec = state.DetectNativeCrowdSec
+	checkRootOnly  = host.CheckRootOnly
 
 	traefikReadyTimeout  = 30 * time.Second
 	traefikSettle        = 5 * time.Second
@@ -89,9 +93,25 @@ func traefikRecord(st *state.State) *state.NativeTraefik {
 
 func traefikPing(st *state.State, t *state.NativeTraefik) string {
 	if t.PingURL != "" || t.Adopted {
+		if !loopbackURL(t.PingURL) {
+			return ""
+		}
 		return t.PingURL
 	}
 	return "http://127.0.0.1:" + st.Answers.Network.TraefikAPIPort + "/ping"
+}
+
+func loopbackURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.User != nil || u.Port() == "" {
+		return false
+	}
+	h := u.Hostname()
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 func nativeComponents(st *state.State) bool {
@@ -133,7 +153,7 @@ func (in *Installer) adoptNative(st *state.State, opts UpdateOptions) error {
 		} else {
 			st.Traefik = t
 			check := "the unit staying active, no ping endpoint found"
-			if t.PingURL != "" {
+			if loopbackURL(t.PingURL) {
 				check = t.PingURL
 			}
 			in.UI.OK(fmt.Sprintf("adopted Traefik at %s (unit %s, health check: %s)", t.Binary, t.Unit, check))
@@ -405,6 +425,9 @@ func fileCaps(ctx context.Context, bin string) string {
 }
 
 func (in *Installer) UpdateTraefikBinary(ctx context.Context, st *state.State, t *state.NativeTraefik, allowMajor bool) error {
+	if err := t.Check(); err != nil {
+		return err
+	}
 	in.UI.Step("Checking for a new Traefik release")
 	current := traefikVersionOf(ctx, t.Binary)
 	if current == "" {
@@ -450,7 +473,7 @@ func (in *Installer) healthCheckFor(ctx context.Context, t *state.NativeTraefik)
 		}
 		t.PingURL = d.PingURL
 	}
-	if t.PingURL == "" || probe(ctx, t.PingURL, "").OK {
+	if !loopbackURL(t.PingURL) || probe(ctx, t.PingURL, "").OK {
 		return t
 	}
 	in.UI.Info(t.PingURL + " does not answer before the update, so tm checks that " + t.Unit + " stays active instead")
@@ -459,7 +482,59 @@ func (in *Installer) healthCheckFor(ctx context.Context, t *state.NativeTraefik)
 	return &check
 }
 
+func checkTraefikFolders(bin string) error {
+	for d := filepath.Dir(bin); ; d = filepath.Dir(d) {
+		if err := checkRootOnly(d, true); err != nil {
+			return fmt.Errorf("tm only replaces %s when root alone can change it and its folders: %w", bin, err)
+		}
+		if d == "/" || d == "." {
+			return nil
+		}
+	}
+}
+
+func packageOwner(ctx context.Context, bin string) string {
+	if hasCommand("dpkg") {
+		if out, err := outputCmd(host.Command(ctx, "dpkg", "-S", bin)); err == nil {
+			for _, line := range strings.Split(out, "\n") {
+				pkgs, path, ok := strings.Cut(line, ": ")
+				if ok && strings.TrimSpace(path) == bin && !strings.HasPrefix(pkgs, "diversion by") {
+					return strings.TrimSpace(pkgs)
+				}
+			}
+		}
+	}
+	for _, q := range [][]string{{"rpm", "-qf", "--queryformat", "%{NAME}\n"}, {"pacman", "-Qqo"}} {
+		if !hasCommand(q[0]) {
+			continue
+		}
+		out, err := outputCmd(host.Command(ctx, q[0], append(q[1:], bin)...))
+		if name, _, _ := strings.Cut(strings.TrimSpace(out), "\n"); err == nil && name != "" {
+			return strings.TrimSpace(name)
+		}
+	}
+	return ""
+}
+
+func checkTraefikBinary(ctx context.Context, bin string) error {
+	if err := checkTraefikFolders(bin); err != nil {
+		return err
+	}
+	if pathExists(bin) {
+		if err := checkRootOnly(bin, false); err != nil {
+			return fmt.Errorf("tm only replaces %s when root alone can change it and its folders: %w", bin, err)
+		}
+	}
+	if pkg := packageOwner(ctx, bin); pkg != "" {
+		return fmt.Errorf("%s belongs to the %s package: update it with the package manager", bin, pkg)
+	}
+	return nil
+}
+
 func (in *Installer) replaceTraefik(ctx context.Context, st *state.State, t *state.NativeTraefik, target string) error {
+	if err := checkTraefikBinary(ctx, t.Binary); err != nil {
+		return err
+	}
 	arch, err := hostArch()
 	if err != nil {
 		return err
@@ -473,7 +548,7 @@ func (in *Installer) replaceTraefik(ctx context.Context, st *state.State, t *sta
 	caps := fileCaps(ctx, bin)
 	hadPrevious := pathExists(bin)
 	if hadPrevious {
-		if err := runCmd(host.Privileged(ctx, "cp", "-a", bin, prev)); err != nil {
+		if err := runCmd(host.Privileged(ctx, "cp", "-a", "--remove-destination", bin, prev)); err != nil {
 			return fmt.Errorf("keep a copy of %s: %w", bin, err)
 		}
 	}
@@ -535,6 +610,12 @@ func (in *Installer) rollbackTraefik(ctx context.Context, st *state.State, t *st
 	if !hadPrevious {
 		return fmt.Errorf("traefik %s is not healthy and no previous binary was kept to roll back to: %w", target, cause)
 	}
+	if err := checkTraefikFolders(bin); err != nil {
+		return fmt.Errorf("traefik %s is not healthy and %w: %w", target, err, cause)
+	}
+	if err := checkRootOnly(prev, false); err != nil {
+		return fmt.Errorf("traefik %s is not healthy and %s cannot be restored (%v): %w", target, prev, err, cause)
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), traefikRollbackLimit)
 	defer cancel()
 	if errors.Is(cause, context.Canceled) {
@@ -542,7 +623,7 @@ func (in *Installer) rollbackTraefik(ctx context.Context, st *state.State, t *st
 	} else {
 		in.UI.Warn("Traefik " + target + " is not healthy, restoring the previous binary")
 	}
-	restore := [][]string{{"cp", "-a", prev, next}}
+	restore := [][]string{{"cp", "-a", "--remove-destination", prev, next}}
 	if caps != "" {
 		restore = append(restore, []string{"setcap", caps, next})
 	}
@@ -585,6 +666,9 @@ func crowdsecVersion(ctx context.Context) string {
 }
 
 func (in *Installer) UpdateCrowdSecPackage(ctx context.Context, c *state.NativeCrowdSec, hub bool) error {
+	if err := c.Check(); err != nil {
+		return err
+	}
 	in.UI.Step("Updating CrowdSec")
 	pm, err := packageManager()
 	if err != nil {

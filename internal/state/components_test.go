@@ -3,6 +3,7 @@ package state
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -147,5 +148,24 @@ func TestDetectNativeTraefikUnitForms(t *testing.T) {
 		if _, err := DetectNativeTraefik(bad); err == nil {
 			t.Errorf("%q detected", bad)
 		}
+	}
+}
+
+func TestDetectNativeTraefikRefusesBadUnitNames(t *testing.T) {
+	root := fakeUnitDirs(t)
+	bin := writeTemp(t, root, "bin/traefik", "binary")
+	unit := "[Service]\nExecStart=" + bin + "\n"
+	writeTemp(t, root, "x.service", unit)
+	writeTemp(t, root, "etc/.x.service", unit)
+	writeTemp(t, root, "etc/x@.service", unit)
+	writeTemp(t, root, "etc/-x.service", unit)
+	for _, name := range []string{"../x", ".x", "x@", "x@.service", "-x", "@x", "a@b@c", "x.socket"} {
+		tr, err := DetectNativeTraefik(name)
+		if err == nil || errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), "not a unit name") {
+			t.Errorf("%s: expected a refusal, got %+v %v", name, tr, err)
+		}
+	}
+	if tr, err := DetectNativeTraefik("x@main"); err != nil || tr.Unit != "x@main" {
+		t.Fatalf("an instance of a template is a unit: %+v %v", tr, err)
 	}
 }
