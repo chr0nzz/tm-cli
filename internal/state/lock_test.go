@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -480,7 +481,7 @@ func TestLockOwnerFixesAsRoot(t *testing.T) {
 	}{
 		{"foreign file in a root directory goes back to root", 1001, lockDirInfo{owner: 0, root: true}, [][2]int{{0, 0}}, false},
 		{"foreign file in a user directory is refused", 1001, lockDirInfo{owner: 1000, gid: 1000}, nil, true},
-		{"foreign file in a writable root directory is refused", 1001, lockDirInfo{owner: 0}, nil, true},
+		{"foreign file in a group-writable root directory goes back to root", 1001, lockDirInfo{owner: 0, gid: 1002}, [][2]int{{0, 0}}, false},
 		{"root file is handed to the directory owner", 0, lockDirInfo{owner: 1000, gid: 1001}, [][2]int{{1000, 1001}}, false},
 		{"owner file stays", 1000, lockDirInfo{owner: 1000, gid: 1000}, nil, false},
 		{"root file in a root directory stays", 0, lockDirInfo{owner: 0, root: true}, nil, false},
@@ -494,6 +495,30 @@ func TestLockOwnerFixesAsRoot(t *testing.T) {
 		if fmt.Sprint(calls) != fmt.Sprint(c.want) {
 			t.Errorf("%s: chown %v, want %v", c.name, calls, c.want)
 		}
+	}
+}
+
+func TestLockOwnerRefusesAForeignFileWhenNotRoot(t *testing.T) {
+	saved := lockChown
+	t.Cleanup(func() { lockChown = saved })
+	lockChown = func(*os.File, int, int) error {
+		t.Fatal("chown as a regular user")
+		return nil
+	}
+	for _, dir := range []lockDirInfo{{owner: 0, root: true}, {owner: 0, gid: 1002}, {owner: 1000, gid: 1000}} {
+		if err := fixLockOwner(nil, "tm.lock", 1001, 1000, dir); err == nil {
+			t.Errorf("%+v: a file of another user was accepted", dir)
+		}
+	}
+}
+
+func TestLockRestoreOwnerIsQuiet(t *testing.T) {
+	cmd := lockRestoreCmd("/x/.tm/tm.lock")
+	if cmd.Stderr != io.Discard || cmd.Stdout != io.Discard {
+		t.Fatal("sudo output is not discarded")
+	}
+	if want := []string{"sudo", "-n", "chown", "-h", "--", "0:0", "/x/.tm/tm.lock"}; fmt.Sprint(cmd.Args) != fmt.Sprint(want) {
+		t.Fatalf("args %v", cmd.Args)
 	}
 }
 

@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -71,11 +73,18 @@ var (
 		if !host.HasCommand("sudo") {
 			return nil
 		}
-		return host.Run(host.Command(context.Background(), "sudo", "-n", "chown", "-h", "--", "0:0", path))
+		return host.Run(lockRestoreCmd(path))
 	}
 	lockChown      = func(f *os.File, uid, gid int) error { return f.Chown(uid, gid) }
 	lockBeforeOpen = func(string) {}
 )
+
+func lockRestoreCmd(path string) *exec.Cmd {
+	cmd := host.Command(context.Background(), "sudo", "-n", "chown", "-h", "--", "0:0", path)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	return cmd
+}
 
 type lockDirInfo struct {
 	owner uint32
@@ -192,7 +201,7 @@ func checkLockFile(f *os.File, path string, euid uint32, dir lockDirInfo) error 
 
 func fixLockOwner(f *os.File, path string, owner, euid uint32, dir lockDirInfo) error {
 	if !lockOwnerAllowed(owner, euid, dir.owner) {
-		if euid != 0 || !dir.root {
+		if euid != 0 || dir.owner != 0 {
 			return fmt.Errorf("%s belongs to uid %d, not to root or the owner of the install: remove it and run tm again", path, owner)
 		}
 		owner = 0
