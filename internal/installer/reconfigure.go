@@ -66,6 +66,11 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 	if err != nil {
 		return err
 	}
+	if a.NativeTraefik() {
+		if err := in.guardNativeRoute(a, st.OwnedFiles, out, false); err != nil {
+			return err
+		}
+	}
 	modified, err := st.Modified()
 	if err != nil {
 		return fmt.Errorf("check which files changed since tm wrote them: %w", err)

@@ -548,6 +548,46 @@ func containerCanUse(ctx context.Context, get func(context.Context) (tmInspect, 
 	return true, path
 }
 
+func (in *Installer) guardNativeRoute(a *answers.Answers, owned map[string]string, out *render.Output, dryRun bool) error {
+	if a.Config.Layout != answers.LayoutDirectory {
+		return nil
+	}
+	route := filepath.Join(a.Config.Dir, render.NativeRouteFile)
+	next, ok := "", false
+	for _, f := range out.Files {
+		if f.Path == route {
+			next, ok = f.Content, true
+		}
+	}
+	if !ok {
+		return nil
+	}
+	data, err := host.ReadFile(route)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", route, err)
+	}
+	if string(data) == next {
+		return nil
+	}
+	want, written := owned[route]
+	if written && state.Hash(data) == want {
+		return nil
+	}
+	msg := route + " already exists and tm did not write it, so tm does not replace it"
+	if written {
+		msg = route + " was changed since tm wrote it, so tm does not rewrite it"
+	}
+	msg += ": keep your own routers and middlewares in another file in " + a.Config.Dir + ", list the middlewares for the Traefik Manager route in access.middlewares, then delete " + route + " and run tm again"
+	if dryRun {
+		in.UI.Warn(msg + " (the install refuses this)")
+		return nil
+	}
+	return errors.New(msg)
+}
+
 func (in *Installer) removeNativeRoute(st *state.State) {
 	a := &st.Answers
 	if a.Config.Layout != answers.LayoutDirectory {

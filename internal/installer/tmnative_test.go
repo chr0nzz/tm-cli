@@ -584,3 +584,118 @@ func TestRemoveNativeRouteOnlyWhenUnchanged(t *testing.T) {
 		}
 	}
 }
+
+func nativeRouteHost(t *testing.T) (*nativeTraefikHost, *answers.Answers, string) {
+	t.Helper()
+	h, a := newNativeTraefikHost(t)
+	a.Config.Dir = t.TempDir()
+	h.paths[a.Config.Dir] = pathInfo{UID: 60003, GID: 60003, Perm: 0o755, Dir: true}
+	h.paths["/srv/tm-test-signals"] = pathInfo{UID: 60003, GID: 60003, Perm: 0o755, Dir: true}
+	return h, a, filepath.Join(a.Config.Dir, render.NativeRouteFile)
+}
+
+func renderedRoute(t *testing.T, a *answers.Answers) (*render.Output, string) {
+	t.Helper()
+	out, err := render.Render(render.Input{Answers: a, ContainerUser: "60003:60003"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range out.Files {
+		if f.Path == filepath.Join(a.Config.Dir, render.NativeRouteFile) {
+			return out, f.Content
+		}
+	}
+	t.Fatal("no route rendered")
+	return nil, ""
+}
+
+func TestGuardNativeRoute(t *testing.T) {
+	_, a, route := nativeRouteHost(t)
+	_, content := renderedRoute(t, a)
+	b := a.Clone()
+	b.Access.Middlewares = []string{"tailnet-only@file"}
+	next, nextContent := renderedRoute(t, b)
+	if nextContent == content {
+		t.Fatal("the middleware did not change the route")
+	}
+	owned := map[string]string{route: state.Hash([]byte(content))}
+	cases := []struct {
+		name    string
+		on      string
+		owned   map[string]string
+		wantErr string
+	}{
+		{"missing", "", owned, ""},
+		{"unchanged since tm wrote it", content, owned, ""},
+		{"already the new content", nextContent, nil, ""},
+		{"changed since tm wrote it", content + "# edit\n", owned, "was changed since tm wrote it"},
+		{"not written by tm", content, nil, "tm did not write it"},
+		{"foreign file", "http: {}\n", nil, "tm did not write it"},
+	}
+	for _, c := range cases {
+		os.Remove(route)
+		if c.on != "" {
+			if err := os.WriteFile(route, []byte(c.on), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := quiet().guardNativeRoute(b, c.owned, next, false)
+		if c.wantErr == "" && err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr) || !strings.Contains(err.Error(), "access.middlewares")) {
+			t.Errorf("%s: got %v", c.name, err)
+		}
+		var buf bytes.Buffer
+		if err := (&Installer{UI: ui.NewPlain(&buf)}).guardNativeRoute(b, c.owned, next, true); err != nil {
+			t.Errorf("%s: the dry run must only warn: %v", c.name, err)
+		}
+		if (c.wantErr != "") != strings.Contains(buf.String(), "the install refuses this") {
+			t.Errorf("%s: dry run output %q", c.name, buf.String())
+		}
+	}
+}
+
+func TestReconfigureRefusesAChangedRoute(t *testing.T) {
+	_, a, route := nativeRouteHost(t)
+	_, content := renderedRoute(t, a)
+	edited := content + "      middlewares:\n        - handmade@file\n"
+	if err := os.WriteFile(route, []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st := state.New(a, "test", "docker compose")
+	st.Path = filepath.Join(t.TempDir(), "state.yml")
+	st.OwnedFiles = map[string]string{route: state.Hash([]byte(content))}
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{}), Compose: []string{"false"}, Yes: true}
+	err := in.Reconfigure(context.Background(), st, func(a *answers.Answers) error {
+		a.Access.Middlewares = []string{"tailnet-only@file"}
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "was changed since tm wrote it") {
+		t.Fatalf("err = %v", err)
+	}
+	if got, _ := os.ReadFile(route); string(got) != edited {
+		t.Fatalf("the edited route was rewritten:\n%s", got)
+	}
+	if len(st.Answers.Access.Middlewares) != 0 || host.Exists(st.Path) {
+		t.Fatal("the saved answers must stay as they were")
+	}
+}
+
+func TestInstallRefusesARouteTmDidNotWrite(t *testing.T) {
+	_, a, route := nativeRouteHost(t)
+	a.Dir = filepath.Join(t.TempDir(), "new")
+	if err := os.WriteFile(route, []byte("http:\n  routers: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{}), Compose: []string{"false"}, Yes: true}
+	if _, err := in.Install(context.Background(), a, Options{}); err == nil || !strings.Contains(err.Error(), "tm did not write it") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(a.Dir); err == nil {
+		t.Fatal("nothing may be written")
+	}
+	if got, _ := os.ReadFile(route); string(got) != "http:\n  routers: {}\n" {
+		t.Fatal("the route was replaced")
+	}
+}
