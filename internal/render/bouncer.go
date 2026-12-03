@@ -312,7 +312,12 @@ var yamlPlainRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]+)?$`)
 
 func yamlScalar(s string) string {
 	if yamlPlainRe.MatchString(s) {
-		return s
+		var v any
+		if err := yaml.Unmarshal([]byte(s), &v); err == nil {
+			if got, ok := v.(string); ok && got == s {
+				return s
+			}
+		}
 	}
 	return strconv.Quote(s)
 }
@@ -344,7 +349,7 @@ func newBouncerView(a *answers.Answers, p BouncerPlan) *bouncerView {
 		Mode:       bouncerCrowdSecMode,
 		Scheme:     p.LapiScheme,
 		Host:       yamlScalar(p.LapiHost),
-		Key:        a.Secrets[answers.SecretCrowdSecAPIKey],
+		Key:        yamlScalar(a.Secrets[answers.SecretCrowdSecAPIKey]),
 		TrustedIPs: p.TrustedIPs,
 	}
 }
