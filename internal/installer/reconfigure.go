@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -14,7 +15,25 @@ import (
 	"github.com/chr0nzz/tm-cli/internal/host"
 	"github.com/chr0nzz/tm-cli/internal/render"
 	"github.com/chr0nzz/tm-cli/internal/state"
+	"github.com/chr0nzz/tm-cli/internal/wizard"
 )
+
+var fieldRe = regexp.MustCompile(`^([a-z_]+(\.[a-z_]+)*) `)
+
+func validateFor(a *answers.Answers) error {
+	err := a.Validate()
+	if err == nil {
+		return nil
+	}
+	m := fieldRe.FindStringSubmatch(err.Error())
+	if m == nil {
+		return err
+	}
+	if id := wizard.SectionFor(a.Mode, m[1]); id != "" {
+		return fmt.Errorf("%w\n  fix it with: tm reconfigure --section %s", err, id)
+	}
+	return err
+}
 
 func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func(a *answers.Answers) error) error {
 	if err := in.prepare(st); err != nil {
@@ -26,7 +45,7 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 		return err
 	}
 	a.Finalize()
-	if err := a.Validate(); err != nil {
+	if err := validateFor(a); err != nil {
 		return err
 	}
 	if err := a.GenerateSecrets(); err != nil {

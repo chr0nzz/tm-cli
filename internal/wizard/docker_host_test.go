@@ -26,3 +26,26 @@ func TestDockerHostInputExplainsUnixSocket(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestSectionFor(t *testing.T) {
+	cases := []struct {
+		mode  answers.Mode
+		field string
+		want  string
+	}{
+		{answers.ModeAgentDocker, "restart.docker_host", "restart"},
+		{answers.ModeFull, "restart.docker_host", "mounts"},
+		{answers.ModeFull, "tls.email", "tls"},
+		{answers.ModeTMDocker, "tls.email", "access"},
+		{answers.ModeAgentDockerTraefik, "tls.email", "traefik"},
+		{answers.ModeAgentDocker, "agent.git.repo", "git"},
+		{answers.ModeAgentBinary, "agent.traefik_url", "traefik"},
+		{answers.ModeFull, "hosts.manager", "general"},
+		{answers.ModeFull, "channel", ""},
+	}
+	for _, c := range cases {
+		if got := SectionFor(c.mode, c.field); got != c.want {
+			t.Errorf("%s %s: got %q, want %q", c.mode, c.field, got, c.want)
+		}
+	}
+}

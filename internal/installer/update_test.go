@@ -444,3 +444,33 @@ func TestNativeUpdateFailsWhenTheAppStopsAnswering(t *testing.T) {
 		}
 	}
 }
+
+func TestSwitchChannelNamesTheSectionToFix(t *testing.T) {
+	a := answers.Defaults(answers.ModeAgentDocker)
+	a.Dir = t.TempDir()
+	a.Restart.Method = answers.RestartProxy
+	a.Finalize()
+	a.Restart.DockerHost = "unix:///var/run/docker.sock"
+	st := savedState(t, a)
+	err := quiet().SwitchChannel(context.Background(), st, answers.ChannelBeta)
+	if err == nil || !strings.Contains(err.Error(), "use restart.method: socket") || !strings.Contains(err.Error(), "tm reconfigure --section restart") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestReconfigureNamesTheSectionToFix(t *testing.T) {
+	newFakeHost(t)
+	a := answers.Defaults(answers.ModeFull)
+	a.Dir = t.TempDir()
+	a.TLS.Method = answers.TLSHTTP
+	a.TLS.Email = "admin@example.com"
+	a.Finalize()
+	st := savedState(t, a)
+	err := quiet().Reconfigure(context.Background(), st, func(a *answers.Answers) error {
+		a.TLS.Email = "admin@exa mple.com"
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "tls.email") || !strings.Contains(err.Error(), "tm reconfigure --section tls") {
+		t.Fatalf("err = %v", err)
+	}
+}

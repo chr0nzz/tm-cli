@@ -279,7 +279,7 @@ func (in *Installer) SwitchChannel(ctx context.Context, st *state.State, channel
 	a := st.Answers.Clone()
 	a.Channel = channel
 	a.Finalize()
-	if err := a.Validate(); err != nil {
+	if err := validateFor(a); err != nil {
 		return err
 	}
 	if st.Mode.IsSystemd() {

@@ -143,6 +143,25 @@ func aliasFor(mode answers.Mode, id string) string {
 	return id
 }
 
+func SectionFor(mode answers.Mode, field string) string {
+	parts := strings.SplitN(field, ".", 3)
+	id := parts[0]
+	switch id {
+	case "agent":
+		id = "traefik"
+		if len(parts) > 1 && parts[1] == "git" {
+			id = "git"
+		}
+	case "hosts", "native":
+		id = "general"
+	}
+	s, err := findSection(mode, id)
+	if err != nil {
+		return ""
+	}
+	return s.ID
+}
+
 func findSection(mode answers.Mode, id string) (section, error) {
 	secs := sectionsFor(mode)
 	id = strings.ToLower(strings.TrimSpace(id))
