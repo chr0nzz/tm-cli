@@ -41,6 +41,7 @@ var (
 	detectTraefik  = state.DetectNativeTraefik
 	detectCrowdSec = state.DetectNativeCrowdSec
 	checkRootOnly  = host.CheckRootOnly
+	isRoot         = host.IsRoot
 
 	traefikReadyTimeout  = 30 * time.Second
 	traefikSettle        = 5 * time.Second
@@ -428,6 +429,9 @@ func (in *Installer) UpdateTraefikBinary(ctx context.Context, st *state.State, t
 	if err := t.Check(); err != nil {
 		return err
 	}
+	if err := checkTraefikRootOnly(t.Binary); err != nil {
+		return err
+	}
 	in.UI.Step("Checking for a new Traefik release")
 	current := traefikVersionOf(ctx, t.Binary)
 	if current == "" {
@@ -493,7 +497,49 @@ func checkTraefikFolders(bin string) error {
 	}
 }
 
+func checkTraefikRootOnly(bin string) error {
+	if err := checkTraefikFolders(bin); err != nil {
+		return err
+	}
+	if pathExists(bin) {
+		if err := checkRootOnly(bin, false); err != nil {
+			return fmt.Errorf("tm only replaces %s when root alone can change it and its folders: %w", bin, err)
+		}
+	}
+	return nil
+}
+
+func traefikVersionLabel(ctx context.Context, bin string) string {
+	if isRoot() && checkTraefikRootOnly(bin) != nil {
+		return traefikNotRootOwned
+	}
+	return traefikVersionOf(ctx, bin)
+}
+
+const traefikNotRootOwned = "unknown (binary not root-owned)"
+
+func packagePaths(bin string) []string {
+	paths := []string{bin}
+	for _, p := range [][2]string{{"/usr/bin/", "/bin/"}, {"/usr/sbin/", "/sbin/"}} {
+		if rest, ok := strings.CutPrefix(bin, p[0]); ok {
+			paths = append(paths, p[1]+rest)
+		} else if rest, ok := strings.CutPrefix(bin, p[1]); ok {
+			paths = append(paths, p[0]+rest)
+		}
+	}
+	return paths
+}
+
 func packageOwner(ctx context.Context, bin string) string {
+	for _, p := range packagePaths(bin) {
+		if pkg := packageOwnerOf(ctx, p); pkg != "" {
+			return pkg
+		}
+	}
+	return ""
+}
+
+func packageOwnerOf(ctx context.Context, bin string) string {
 	if hasCommand("dpkg") {
 		if out, err := outputCmd(host.Command(ctx, "dpkg", "-S", bin)); err == nil {
 			for _, line := range strings.Split(out, "\n") {
@@ -517,13 +563,8 @@ func packageOwner(ctx context.Context, bin string) string {
 }
 
 func checkTraefikBinary(ctx context.Context, bin string) error {
-	if err := checkTraefikFolders(bin); err != nil {
+	if err := checkTraefikRootOnly(bin); err != nil {
 		return err
-	}
-	if pathExists(bin) {
-		if err := checkRootOnly(bin, false); err != nil {
-			return fmt.Errorf("tm only replaces %s when root alone can change it and its folders: %w", bin, err)
-		}
 	}
 	if pkg := packageOwner(ctx, bin); pkg != "" {
 		return fmt.Errorf("%s belongs to the %s package: update it with the package manager", bin, pkg)
@@ -967,11 +1008,15 @@ func (in *Installer) ComponentReports(ctx context.Context, st *state.State, allo
 	}
 	if t := traefikRecord(st); t != nil {
 		r := ComponentReport{Name: "Traefik", Source: t.Binary + " (unit " + t.Unit + ")"}
-		r.Installed = traefikVersionOf(ctx, t.Binary)
-		if r.Installed == "" {
-			r.Installed = st.TraefikVersion
+		r.Installed = traefikVersionLabel(ctx, t.Binary)
+		current := r.Installed
+		if current == "" || current == traefikNotRootOwned {
+			current = st.TraefikVersion
 		}
-		plan, err := planTraefik(ctx, r.Installed, t.Pin, allowMajor)
+		if r.Installed == "" {
+			r.Installed = current
+		}
+		plan, err := planTraefik(ctx, current, t.Pin, allowMajor)
 		switch {
 		case errors.Is(err, errTraefikUnknown):
 			r.Note = "installed version unknown, tm update traefik --major installs the newest release"
@@ -991,7 +1036,7 @@ func (in *Installer) ComponentReports(ctx context.Context, st *state.State, allo
 		}
 		out = append(out, r)
 	} else if t, err := detectTraefik(traefikUnitName(st)); err == nil {
-		out = append(out, ComponentReport{Name: "Traefik", Source: t.Binary + " (unit " + t.Unit + ")", Installed: traefikVersionOf(ctx, t.Binary), Note: "not managed by tm, tm update traefik --adopt"})
+		out = append(out, ComponentReport{Name: "Traefik", Source: t.Binary + " (unit " + t.Unit + ")", Installed: traefikVersionLabel(ctx, t.Binary), Note: "not managed by tm, tm update traefik --adopt"})
 	}
 	if c := crowdsecRecord(st); c != nil {
 		out = append(out, crowdsecReport(ctx, c, ""))

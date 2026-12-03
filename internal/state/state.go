@@ -33,6 +33,7 @@ var (
 	readFile  = host.ReadFile
 	mkdirAll  = host.MkdirAll
 	exists    = host.Exists
+	warn      = func(msg string) { fmt.Fprintln(os.Stderr, "Warning: "+msg) }
 )
 
 var (
@@ -132,12 +133,14 @@ func Load(path string) (*State, error) {
 	}
 	if s.Traefik != nil {
 		if err := s.Traefik.Check(); err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+			warn(fmt.Sprintf("%s: %v: tm ignores this Traefik record, run tm update traefik --adopt to record it again", path, err))
+			s.Traefik = nil
 		}
 	}
 	if s.CrowdSec != nil {
 		if err := s.CrowdSec.Check(); err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+			warn(fmt.Sprintf("%s: %v: tm ignores this CrowdSec record, run tm update crowdsec --adopt to record it again", path, err))
+			s.CrowdSec = nil
 		}
 	}
 	if s.OwnedFiles == nil {

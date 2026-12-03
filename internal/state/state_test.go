@@ -345,7 +345,7 @@ func TestNativeStateIsOnlyReadFromItsFixedPath(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsBadComponentRecords(t *testing.T) {
+func TestLoadDropsBadComponentRecords(t *testing.T) {
 	isolate(t)
 	dir := t.TempDir()
 	base := "version: 1\nmode: tm-docker\ntm_version: 1.12.0\ndir: " + dir + "\nanswers:\n  mode: tm-docker\n"
@@ -364,6 +364,9 @@ func TestLoadRejectsBadComponentRecords(t *testing.T) {
 		"relative binary":  traefik("traefik", "traefik"),
 		"other binary":     traefik("/bin/sh", "traefik"),
 		"unclean binary":   traefik("/usr/../usr/bin/traefik", "traefik"),
+		"double slash":     traefik("/opt//traefik", "traefik"),
+		"pattern binary":   traefik("/opt/t*/traefik", "traefik"),
+		"class binary":     traefik("'/opt/[t]/traefik'", "traefik"),
 		"dotted unit":      traefik("/usr/bin/traefik", "../x"),
 		"flag unit":        traefik("/usr/bin/traefik", "'-x'"),
 		"template unit":    traefik("/usr/bin/traefik", "traefik@"),
@@ -380,10 +383,22 @@ func TestLoadRejectsBadComponentRecords(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
+	var warned []string
+	saved := warn
+	warn = func(msg string) { warned = append(warned, msg) }
+	defer func() { warn = saved }()
 	for name, content := range bad {
+		warned = nil
 		p := writeTemp(t, dir, ".tm/state.yml", content)
-		if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "native_") {
-			t.Fatalf("%s: expected a refusal, got %v", name, err)
+		s, err := Load(p)
+		if err != nil {
+			t.Fatalf("%s: a bad record must not stop tm: %v", name, err)
+		}
+		if s.Traefik != nil || s.CrowdSec != nil {
+			t.Fatalf("%s: the bad record must be dropped: %+v %+v", name, s.Traefik, s.CrowdSec)
+		}
+		if len(warned) != 1 || !strings.Contains(warned[0], "native_") || !strings.Contains(warned[0], p) || !strings.Contains(warned[0], "--adopt") {
+			t.Fatalf("%s: expected one warning naming the file and --adopt, got %q", name, warned)
 		}
 	}
 }
