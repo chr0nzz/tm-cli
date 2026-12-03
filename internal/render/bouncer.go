@@ -5,6 +5,8 @@ import (
 	"io/fs"
 	"net"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -300,6 +302,15 @@ func generatedStaticPath(a *answers.Answers) string {
 	return TraefikStaticRel
 }
 
+var yamlPlainRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]+)?$`)
+
+func yamlScalar(s string) string {
+	if yamlPlainRe.MatchString(s) {
+		return s
+	}
+	return strconv.Quote(s)
+}
+
 func lapiEndpoint(url string) (string, string) {
 	scheme := "http"
 	s := strings.TrimSpace(url)
@@ -315,7 +326,7 @@ func lapiEndpoint(url string) (string, string) {
 		return "", scheme
 	}
 	if _, _, err := net.SplitHostPort(s); err != nil {
-		s = net.JoinHostPort(s, lapiDefaultPort)
+		s = net.JoinHostPort(strings.TrimSuffix(strings.TrimPrefix(s, "["), "]"), lapiDefaultPort)
 	}
 	return s, scheme
 }
@@ -326,7 +337,7 @@ func newBouncerView(a *answers.Answers, p BouncerPlan) *bouncerView {
 		Alias:      p.Alias,
 		Mode:       bouncerCrowdSecMode,
 		Scheme:     p.LapiScheme,
-		Host:       p.LapiHost,
+		Host:       yamlScalar(p.LapiHost),
 		Key:        a.Secrets[answers.SecretCrowdSecAPIKey],
 		TrustedIPs: p.TrustedIPs,
 	}
