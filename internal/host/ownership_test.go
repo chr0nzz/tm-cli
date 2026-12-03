@@ -244,6 +244,21 @@ func TestCheckRootOnly(t *testing.T) {
 	if err := os.Chmod(file, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	origXattr := getxattr
+	defer func() { getxattr = origXattr }()
+	for name, reply := range map[string]struct {
+		n   int
+		err error
+	}{"ACL": {1, nil}, "unreadable ACL": {-1, syscall.EIO}} {
+		getxattr = func(string, string, []byte) (int, error) { return reply.n, reply.err }
+		check("file with an "+name, file, false, false)
+		check("folder with an "+name, dir, true, false)
+	}
+	for name, reply := range map[string]error{"no ACL": syscall.ENODATA, "no ACL support": syscall.ENOTSUP} {
+		getxattr = func(string, string, []byte) (int, error) { return -1, reply }
+		check("file with "+name, file, false, true)
+	}
+	getxattr = origXattr
 	trustedUID = uint32(os.Geteuid()) + 1
 	check("other owner", file, false, false)
 }
