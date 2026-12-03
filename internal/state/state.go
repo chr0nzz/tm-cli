@@ -130,6 +130,16 @@ func Load(path string) (*State, error) {
 		}
 		s.Answers.Dir = s.Dir
 	}
+	if s.Traefik != nil {
+		if err := s.Traefik.Check(); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	if s.CrowdSec != nil {
+		if err := s.CrowdSec.Check(); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+	}
 	if s.OwnedFiles == nil {
 		s.OwnedFiles = map[string]string{}
 	}

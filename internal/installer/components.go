@@ -396,6 +396,9 @@ func fileCaps(ctx context.Context, bin string) string {
 }
 
 func (in *Installer) UpdateTraefikBinary(ctx context.Context, st *state.State, t *state.NativeTraefik, allowMajor bool) error {
+	if err := t.Check(); err != nil {
+		return err
+	}
 	in.UI.Step("Checking for a new Traefik release")
 	current := traefikVersionOf(ctx, t.Binary)
 	if current == "" {
@@ -601,6 +604,9 @@ func crowdsecVersion(ctx context.Context) string {
 }
 
 func (in *Installer) UpdateCrowdSecPackage(ctx context.Context, c *state.NativeCrowdSec, hub bool) error {
+	if err := c.Check(); err != nil {
+		return err
+	}
 	in.UI.Step("Updating CrowdSec")
 	pm, err := packageManager()
 	if err != nil {

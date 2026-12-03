@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/chr0nzz/tm-cli/internal/answers"
 )
 
 type NativeTraefik struct {
@@ -22,6 +24,26 @@ type NativeCrowdSec struct {
 	Unit    string `yaml:"unit"`
 	Package string `yaml:"package"`
 	Adopted bool   `yaml:"adopted,omitempty"`
+}
+
+func (t *NativeTraefik) Check() error {
+	if !answers.ValidServiceName(t.Unit) {
+		return fmt.Errorf("native_traefik.unit %q is not a service unit name", t.Unit)
+	}
+	if !filepath.IsAbs(t.Binary) || filepath.Clean(t.Binary) != t.Binary || filepath.Base(t.Binary) != "traefik" {
+		return fmt.Errorf("native_traefik.binary %q must be an absolute path to a file named traefik", t.Binary)
+	}
+	return nil
+}
+
+func (c *NativeCrowdSec) Check() error {
+	if !answers.ValidServiceName(c.Unit) {
+		return fmt.Errorf("native_crowdsec.unit %q is not a service unit name", c.Unit)
+	}
+	if !answers.ValidServiceName(c.Package) {
+		return fmt.Errorf("native_crowdsec.package %q is not a package name", c.Package)
+	}
+	return nil
 }
 
 var unitDirs = []string{"/etc/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system"}

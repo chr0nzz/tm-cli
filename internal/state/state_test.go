@@ -344,3 +344,46 @@ func TestNativeStateIsOnlyReadFromItsFixedPath(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadRejectsBadComponentRecords(t *testing.T) {
+	isolate(t)
+	dir := t.TempDir()
+	base := "version: 1\nmode: tm-docker\ntm_version: 1.12.0\ndir: " + dir + "\nanswers:\n  mode: tm-docker\n"
+	traefik := func(bin, unit string) string {
+		return base + "native_traefik:\n  binary: " + bin + "\n  unit: " + unit + "\n"
+	}
+	crowdsec := func(unit, pkg string) string {
+		return base + "native_crowdsec:\n  unit: " + unit + "\n  package: " + pkg + "\n"
+	}
+	good := map[string]string{
+		"traefik":  traefik("/usr/local/bin/traefik", "traefik"),
+		"instance": traefik("/opt/traefik/traefik", "traefik@main.service"),
+		"crowdsec": crowdsec("crowdsec", "crowdsec"),
+	}
+	bad := map[string]string{
+		"relative binary":  traefik("traefik", "traefik"),
+		"other binary":     traefik("/bin/sh", "traefik"),
+		"unclean binary":   traefik("/usr/../usr/bin/traefik", "traefik"),
+		"dotted unit":      traefik("/usr/bin/traefik", "../x"),
+		"flag unit":        traefik("/usr/bin/traefik", "'-x'"),
+		"template unit":    traefik("/usr/bin/traefik", "traefik@"),
+		"crowdsec unit":    crowdsec("'--now'", "crowdsec"),
+		"crowdsec package": crowdsec("crowdsec", "'crowdsec bash'"),
+		"option package":   crowdsec("crowdsec", "'-oDpkg::x'"),
+	}
+	for name, content := range good {
+		if err := os.MkdirAll(filepath.Join(dir, ".tm"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		p := writeTemp(t, dir, ".tm/state.yml", content)
+		if _, err := Load(p); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	for name, content := range bad {
+		p := writeTemp(t, dir, ".tm/state.yml", content)
+		if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "native_") {
+			t.Fatalf("%s: expected a refusal, got %v", name, err)
+		}
+	}
+}

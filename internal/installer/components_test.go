@@ -675,3 +675,20 @@ func TestReplaceTraefikDoesNotWriteThroughPlantedLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdatesRefuseBadComponentRecords(t *testing.T) {
+	f := newFakeHost(t)
+	releases("v3.9.1", "v3.9.1")
+	st := agentBinaryState(t)
+	for _, tr := range []*state.NativeTraefik{{Binary: "/bin/sh", Unit: "traefik"}, {Binary: "/usr/bin/traefik", Unit: "-x"}} {
+		if err := quiet().UpdateTraefikBinary(context.Background(), st, tr, false); err == nil {
+			t.Fatalf("%+v: expected a refusal", tr)
+		}
+	}
+	if err := quiet().UpdateCrowdSecPackage(context.Background(), &state.NativeCrowdSec{Unit: "crowdsec", Package: "-oDpkg::x"}, false); err == nil {
+		t.Fatal("expected a refusal for a bad package")
+	}
+	if len(f.ran) != 0 || len(f.written) != 0 {
+		t.Fatalf("nothing may run, ran %v", f.ran)
+	}
+}
