@@ -169,7 +169,7 @@ func TestPathsRefuseCommentsAndInterpolation(t *testing.T) {
 			t.Errorf("tm-native config.dir %q must be refused", v)
 		}
 	}
-	for _, v := range []string{"/etc/traefik/dynamic", "/etc/traefik/my#dir", "/srv/traefik conf/dyn", "/opt/$data"} {
+	for _, v := range []string{"/etc/traefik/dynamic", "/etc/traefik/my#dir", "/srv/traefik conf/dyn"} {
 		a := Defaults(ModeTMNative)
 		a.Config.Layout = LayoutDirectory
 		a.Config.Dir = v
@@ -223,5 +223,31 @@ func TestDockerHostUnderscoreEdges(t *testing.T) {
 		if err := ValidDockerHost(v); err == nil {
 			t.Errorf("expected %q to be refused", v)
 		}
+	}
+}
+
+func TestPathsRefuseDollar(t *testing.T) {
+	for _, v := range []string{"/opt/$HOME/tm", "/opt/tm$x", "/opt/$1", "/opt/$$x", "/opt/tm$", "/opt/$data"} {
+		a := Defaults(ModeTMDocker)
+		a.Access.ViaTraefik = false
+		a.Dir = v
+		a.Finalize()
+		if err := a.Validate(); err == nil || !strings.Contains(err.Error(), "dir cannot contain $") {
+			t.Errorf("%q: err = %v", v, err)
+		}
+		n := Defaults(ModeTMNative)
+		n.Config.Layout = LayoutDirectory
+		n.Config.Dir = v
+		n.Finalize()
+		if err := n.Validate(); err == nil || !strings.Contains(err.Error(), "config.dir cannot contain $") {
+			t.Errorf("tm-native %q: err = %v", v, err)
+		}
+	}
+	a := Defaults(ModeTMDocker)
+	a.Access.ViaTraefik = false
+	a.Dir = "/opt/traefik-manager"
+	a.Finalize()
+	if err := a.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }

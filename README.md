@@ -124,7 +124,8 @@ crowdsec:
 | Value | Refused |
 |---|---|
 | `tls.email` | Anything other than letters, digits, `.`, `_`, `%`, `+`, `-` before the `@`, or a domain other than letters, digits, `.`, `-` |
-| Paths, `tls.vars` values | ` #`, `${`, a trailing `:` or space. `tls.vars` also refuses `$NAME` |
+| Paths | ` #`, `$`, a trailing `:` or space |
+| `tls.vars` values | ` #`, `${`, `$NAME`, a trailing `:` or space |
 
 `tm install --dump-answers answers.yml` writes the answers of a wizard run to a file (no secrets) to start from. DNS providers: `cloudflare`, `route53`, `digitalocean`, `namecheap`, `duckdns`, `desec`, or `other` with `lego_provider`, `vars` and `secret_vars` for any other lego provider.
 

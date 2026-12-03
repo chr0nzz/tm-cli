@@ -883,6 +883,9 @@ func absPath(field, value string) error {
 	if strings.Contains(value, ": ") || strings.Contains(value, "'") {
 		return fmt.Errorf("%s contains characters that are not allowed in a path here: %q", field, value)
 	}
+	if strings.Contains(value, "$") {
+		return fmt.Errorf("%s cannot contain $", field)
+	}
 	return yamlPlainSafe(field, value)
 }
 
