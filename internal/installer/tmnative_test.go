@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -39,11 +40,13 @@ func newNativeTraefikHost(t *testing.T) (*nativeTraefikHost, *answers.Answers) {
 	if err := a.Validate(); err != nil {
 		t.Fatal(err)
 	}
+	h.paths[a.Mounts.StaticConfigPath] = pathInfo{UID: 60003, GID: 60003, Perm: 0o644, Regular: true}
 	tm := testAccounts["traefik-manager"]
-	origStat, origChown, origLookup, origOwner, origOwn, origAcct := statPath, chownPath, lookupNativeUser, ownerOf, createOwned, host.LookupAccount
+	origStat, origChown, origLookup, origOwner, origOwn, origAcct, origIP := statPath, chownPath, lookupNativeUser, ownerOf, createOwned, host.LookupAccount, primaryIP
 	t.Cleanup(func() {
-		statPath, chownPath, lookupNativeUser, ownerOf, createOwned, host.LookupAccount = origStat, origChown, origLookup, origOwner, origOwn, origAcct
+		statPath, chownPath, lookupNativeUser, ownerOf, createOwned, host.LookupAccount, primaryIP = origStat, origChown, origLookup, origOwner, origOwn, origAcct, origIP
 	})
+	primaryIP = func() string { return "192.0.2.10" }
 	statPath = func(p string) (pathInfo, error) {
 		if info, ok := h.paths[p]; ok {
 			return info, nil
@@ -107,7 +110,9 @@ func TestPrepareNativeTraefikRefusesForeignDirs(t *testing.T) {
 	}{
 		{"dynamic dir of root", func(a *answers.Answers) string { return a.Config.Dir }, pathInfo{UID: 0, GID: 0, Perm: 0o755, Dir: true}},
 		{"signal dir of another user", func(a *answers.Answers) string { return "/srv/tm-test-signals" }, pathInfo{UID: 60001, GID: 60001, Perm: 0o755, Dir: true}},
-		{"symlinked dynamic dir", func(a *answers.Answers) string { return a.Config.Dir }, pathInfo{UID: 60003, GID: 60003, Perm: 0o777, Link: true}},
+		{"symlinked dynamic dir", func(a *answers.Answers) string { return a.Config.Dir }, pathInfo{UID: 60003, GID: 60003, Perm: 0o770, Dir: true, Link: true}},
+		{"symlinked signal dir", func(a *answers.Answers) string { return "/srv/tm-test-signals" }, pathInfo{UID: 60003, GID: 60003, Perm: 0o770, Dir: true, Link: true}},
+		{"symlinked config dir", func(a *answers.Answers) string { return filepath.Join(a.Dir, "config") }, pathInfo{UID: 60003, GID: 60003, Perm: 0o770, Dir: true, Link: true}},
 		{"existing config dir of root", func(a *answers.Answers) string { return filepath.Join(a.Dir, "config") }, pathInfo{UID: 0, GID: 0, Perm: 0o755, Dir: true}},
 	}
 	for _, c := range cases {
@@ -135,6 +140,127 @@ func TestPrepareNativeTraefikAcceptsGroupWritableDirs(t *testing.T) {
 	}
 }
 
+func TestPrepareNativeTraefikRefusesDirsWritableByOthers(t *testing.T) {
+	cases := []struct {
+		name string
+		path func(a *answers.Answers) string
+	}{
+		{"dynamic dir", func(a *answers.Answers) string { return a.Config.Dir }},
+		{"signal dir", func(a *answers.Answers) string { return "/srv/tm-test-signals" }},
+		{"config dir", func(a *answers.Answers) string { return filepath.Join(a.Dir, "config") }},
+	}
+	for _, c := range cases {
+		for _, perm := range []fs.FileMode{0o777, 0o773, 0o702} {
+			h, a := newNativeTraefikHost(t)
+			h.paths[c.path(a)] = pathInfo{UID: 60003, GID: 60003, Perm: perm, Dir: true}
+			_, err := quiet().prepareNativeTraefik(context.Background(), a)
+			if err == nil || !strings.Contains(err.Error(), "every user on this host can write to it") || !strings.Contains(err.Error(), "chmod o-w") {
+				t.Errorf("%s %o: got %v", c.name, perm, err)
+			}
+			if len(h.chowned) > 0 || len(h.created) > 0 {
+				t.Errorf("%s %o: touched %v %v", c.name, perm, h.chowned, h.created)
+			}
+		}
+	}
+}
+
+func TestPrepareNativeTraefikLeavesExistingConfigOwner(t *testing.T) {
+	h, a := newNativeTraefikHost(t)
+	config := filepath.Join(a.Dir, "config")
+	h.paths[config] = pathInfo{UID: 0, GID: 60003, Perm: 0o775, Dir: true}
+	created, err := quiet().prepareNativeTraefik(context.Background(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := quiet().ownCreated(context.Background(), created); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range h.chowned {
+		if strings.HasPrefix(c, config+" ") {
+			t.Fatalf("the existing group-writable config dir was chowned: %v", h.chowned)
+		}
+	}
+	if len(h.chowned) != 1 || !strings.HasPrefix(h.chowned[0], filepath.Join(a.Dir, "backups")+" ") {
+		t.Fatalf("only the new backups dir must change owner: %v", h.chowned)
+	}
+}
+
+func TestChownPathDoesNotFollowLinks(t *testing.T) {
+	var cmds []*exec.Cmd
+	prev := runCmd
+	t.Cleanup(func() { runCmd = prev })
+	runCmd = func(cmd *exec.Cmd) error {
+		cmds = append(cmds, cmd)
+		return nil
+	}
+	if err := chownPath(context.Background(), "/srv/tm-test-dynamic", testAccounts["traefik-manager"]); err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) != 1 {
+		t.Fatalf("ran %d commands", len(cmds))
+	}
+	want := []string{"chown", "-h", "--", "60003:60003", "/srv/tm-test-dynamic"}
+	args := cmds[0].Args
+	if len(args) < len(want) || strings.Join(args[len(args)-len(want):], " ") != strings.Join(want, " ") {
+		t.Fatalf("args %q, want them to end with %q", args, want)
+	}
+	if filepath.Base(args[0]) != "chown" && filepath.Base(args[0]) != "sudo" {
+		t.Fatalf("unexpected command %q", args[0])
+	}
+}
+
+func TestPrepareNativeTraefikRefusesMissingFiles(t *testing.T) {
+	cases := []struct {
+		name  string
+		edit  func(h *nativeTraefikHost, a *answers.Answers)
+		field string
+		what  string
+	}{
+		{"missing static config", func(h *nativeTraefikHost, a *answers.Answers) { delete(h.paths, a.Mounts.StaticConfigPath) }, "mounts.static_config_path", "does not exist"},
+		{"static config dir", func(h *nativeTraefikHost, a *answers.Answers) {
+			h.paths[a.Mounts.StaticConfigPath] = pathInfo{Perm: 0o755, Dir: true}
+		}, "mounts.static_config_path", "is not a regular file"},
+		{"static config link", func(h *nativeTraefikHost, a *answers.Answers) {
+			h.paths[a.Mounts.StaticConfigPath] = pathInfo{Perm: 0o777, Link: true}
+		}, "mounts.static_config_path", "is a symbolic link"},
+		{"missing acme.json", func(h *nativeTraefikHost, a *answers.Answers) {
+			a.Mounts.Certs, a.Mounts.AcmePath = true, "/srv/tm-test-acme.json"
+		}, "mounts.acme_path", "does not exist"},
+		{"missing access log", func(h *nativeTraefikHost, a *answers.Answers) {
+			a.Mounts.AccessLogs, a.Mounts.AccessLogPath = true, "/srv/tm-test-access.log"
+		}, "mounts.access_log_path", "does not exist"},
+	}
+	for _, c := range cases {
+		h, a := newNativeTraefikHost(t)
+		c.edit(h, a)
+		_, err := quiet().prepareNativeTraefik(context.Background(), a)
+		if err == nil || !strings.Contains(err.Error(), c.field) || !strings.Contains(err.Error(), c.what) {
+			t.Errorf("%s: got %v", c.name, err)
+		}
+		if len(h.created) > 0 || len(h.chowned) > 0 {
+			t.Errorf("%s: touched %v %v", c.name, h.created, h.chowned)
+		}
+
+		h, a = newNativeTraefikHost(t)
+		c.edit(h, a)
+		var buf bytes.Buffer
+		if _, _, err := (&Installer{UI: ui.NewPlain(&buf)}).nativeTraefikInput(context.Background(), a, true); err != nil {
+			t.Errorf("%s: the dry run must warn, got %v", c.name, err)
+		}
+		if !strings.Contains(buf.String(), c.field) {
+			t.Errorf("%s: the dry run did not warn:\n%s", c.name, buf.String())
+		}
+	}
+	h, a := newNativeTraefikHost(t)
+	a.Mounts.Certs, a.Mounts.AcmePath = true, "/srv/tm-test-acme.json"
+	a.Mounts.AccessLogs, a.Mounts.AccessLogPath = true, "/srv/tm-test-access.log"
+	h.paths[a.Mounts.AcmePath] = pathInfo{Perm: 0o600, Regular: true}
+	h.paths[a.Mounts.AccessLogPath] = pathInfo{Perm: 0o644, Regular: true}
+	if _, err := quiet().prepareNativeTraefik(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPrepareNativeTraefikRefusesSystemDirs(t *testing.T) {
 	_, a := newNativeTraefikHost(t)
 	a.Restart.SignalFile = "/etc/restart.sig"
@@ -146,7 +272,7 @@ func TestPrepareNativeTraefikRefusesSystemDirs(t *testing.T) {
 
 func TestPrepareNativeTraefikWarnsAboutUnreadableFiles(t *testing.T) {
 	h, a := newNativeTraefikHost(t)
-	h.paths[a.Mounts.StaticConfigPath] = pathInfo{UID: 0, GID: 0, Perm: 0o644}
+	h.paths[a.Mounts.StaticConfigPath] = pathInfo{UID: 0, GID: 0, Perm: 0o644, Regular: true}
 	var buf bytes.Buffer
 	in := &Installer{UI: ui.NewPlain(&buf)}
 	if _, err := in.prepareNativeTraefik(context.Background(), a); err != nil {
@@ -179,6 +305,14 @@ func TestParseStatAndAllows(t *testing.T) {
 	info, err := parseStat("60003 60003 750 directory\n")
 	if err != nil || !info.Dir || info.Perm != 0o750 {
 		t.Fatalf("%+v %v", info, err)
+	}
+	for out, regular := range map[string]bool{"0 0 644 regular file": true, "0 0 600 regular empty file": true, "0 0 777 symbolic link": false, "0 0 755 directory": false} {
+		if got, err := parseStat(out); err != nil || got.Regular != regular {
+			t.Errorf("%q: %+v %v", out, got, err)
+		}
+	}
+	if writableDir(pathInfo{UID: 60003, GID: 60003, Perm: 0o777, Dir: true}, 60003, 60003) {
+		t.Fatal("a directory every user can write must not count as writable")
 	}
 	if !writableDir(info, 60003, 1) || writableDir(info, 60001, 60003) || writableDir(info, 60001, 60001) {
 		t.Fatal("permission bits misread")
@@ -229,6 +363,50 @@ func TestNativeTraefikDoctorChecks(t *testing.T) {
 		if ok && c.Name != "traefik api answers" && c.Name != "restart watcher watches the signal file" {
 			t.Errorf("%s passed on a bridge container with published ports: %s", c.Name, detail)
 		}
+	}
+}
+
+func TestNativeTraefikDoctorFlagsExposure(t *testing.T) {
+	_, a := newNativeTraefikHost(t)
+	origInspect, origDial := inspectTMContainer, dialable
+	t.Cleanup(func() { inspectTMContainer, dialable = origInspect, origDial })
+	run := func(name, inspect string, dial func(string) bool) (bool, string) {
+		inspectTMContainer = func(context.Context) (tmInspect, error) { return parseTMContainer(inspect) }
+		dialable = dial
+		for _, c := range nativeTraefikChecks(a) {
+			if c.Name == name {
+				return c.Run(context.Background())
+			}
+		}
+		t.Fatalf("no check %q", name)
+		return false, ""
+	}
+	clean := "\"host\"\n{}\n[\"GUNICORN_BIND=127.0.0.1:5955\"]\n\"60003:60003\"\n"
+	published := "\"host\"\n{\"5000/tcp\":[{\"HostIp\":\"\",\"HostPort\":\"5955\"}]}\n[\"GUNICORN_BIND=127.0.0.1:5955\"]\n\"60003:60003\"\n"
+	never := func(string) bool { return false }
+	if ok, detail := run("no published ports, host network", clean, never); !ok {
+		t.Fatalf("clean container failed: %s", detail)
+	}
+	if ok, detail := run("no published ports, host network", published, never); ok || !strings.Contains(detail, "publishes ports") {
+		t.Fatalf("published ports on a host network container passed: %v %s", ok, detail)
+	}
+	var dialed []string
+	onPrimary := func(addr string) bool {
+		dialed = append(dialed, addr)
+		return addr == "192.0.2.10:5955"
+	}
+	if ok, detail := run("traefik manager listens on 127.0.0.1 only", clean, onPrimary); ok || !strings.Contains(detail, "answers on 192.0.2.10") {
+		t.Fatalf("a port answering on the primary IP passed: %v %s", ok, detail)
+	}
+	if len(dialed) != 1 || dialed[0] != "192.0.2.10:5955" {
+		t.Fatalf("dialed %v", dialed)
+	}
+	if ok, detail := run("traefik manager listens on 127.0.0.1 only", clean, never); !ok {
+		t.Fatalf("loopback only failed: %s", detail)
+	}
+	primaryIP = func() string { return "" }
+	if ok, _ := run("traefik manager listens on 127.0.0.1 only", clean, func(string) bool { t.Fatal("dialed without a primary IP"); return true }); !ok {
+		t.Fatal("no primary IP must not fail the check")
 	}
 }
 

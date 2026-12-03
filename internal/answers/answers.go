@@ -817,7 +817,7 @@ func (a *Answers) Validate() error {
 }
 
 func (a *Answers) validateNativeTraefik() error {
-	if err := port("access.port", a.Access.Port); err != nil {
+	if err := strictPort("access.port", a.Access.Port); err != nil {
 		return fmt.Errorf("%w: with a native Traefik, Traefik Manager listens on 127.0.0.1 only and access.port is just the port", err)
 	}
 	if err := port("network.traefik_api_port", a.Network.TraefikAPIPort); err != nil {
@@ -825,6 +825,9 @@ func (a *Answers) validateNativeTraefik() error {
 	}
 	if a.Access.Port == a.Network.TraefikAPIPort {
 		return fmt.Errorf("access.port %s is the Traefik API port: change access.port", a.Access.Port)
+	}
+	if !serviceNameRe.MatchString(a.Restart.TraefikService) {
+		return fmt.Errorf("restart.traefik_service must be a service name like traefik or traefik.service, got %q", a.Restart.TraefikService)
 	}
 	if a.CrowdSec.Mode == CrowdSecInstall {
 		return fmt.Errorf("crowdsec.mode install is not available for tm-docker with a native Traefik: install CrowdSec on the host and use crowdsec.mode connect")
@@ -867,7 +870,7 @@ func hostMountPath(field, value string) error {
 	if !strings.HasPrefix(value, "/") || filepath.Clean(value) != value || value == "/" {
 		return fmt.Errorf("%s must be a clean absolute path without .. or a trailing slash, got %q", field, value)
 	}
-	if strings.ContainsAny(value, ":,\"$`\\ ") {
+	if strings.ContainsAny(value, ":,\"$`\\% ") {
 		return fmt.Errorf("%s contains characters that are not allowed in a mount path: %q", field, value)
 	}
 	return nil
@@ -905,12 +908,14 @@ func (a *Answers) isLocalLAPIAddress(url string) bool {
 }
 
 var (
-	hostnameRe   = regexp.MustCompile(`^\*?[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$`)
-	dockerNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
-	unitNameRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@:_.-]*$`)
-	legoRe       = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
-	emailRe      = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
-	envNameRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	hostnameRe    = regexp.MustCompile(`^\*?[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$`)
+	dockerNameRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+	unitNameRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@:_.-]*$`)
+	serviceNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(\.service)?$`)
+	strictPortRe  = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
+	legoRe        = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+	emailRe       = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
+	envNameRe     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 func hasControl(v string) bool {
@@ -1083,6 +1088,13 @@ func oneOf(field, value string, allowed ...string) error {
 		}
 	}
 	return fmt.Errorf("%s must be one of %s, got %q", field, strings.Join(allowed, ", "), value)
+}
+
+func strictPort(field, value string) error {
+	if !strictPortRe.MatchString(value) {
+		return fmt.Errorf("%s must be a port number from 1 to 65535, got %q", field, value)
+	}
+	return port(field, value)
 }
 
 func port(field, value string) error {
