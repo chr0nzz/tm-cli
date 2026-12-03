@@ -376,6 +376,10 @@ func serviceDirs(a *answers.Answers) []string {
 		return []string{answers.NativeTraefikConfigDir, answers.NativeTraefikStateDir, answers.NativeTraefikLogDir, a.Native.DataDir}
 	case answers.ModeTMNative:
 		return []string{a.Native.DataDir}
+	case answers.ModeTMDocker:
+		if a.NativeTraefik() {
+			return nativeTraefikDirs(a)
+		}
 	}
 	return nil
 }

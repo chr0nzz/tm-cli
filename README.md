@@ -88,6 +88,8 @@ Commands find the install from `--dir` or `TM_DIR`, then the current directory, 
 | `agent-docker-traefik` | Traefik Manager Agent, Docker - Agent + Traefik | Traefik and the agent via Docker Compose |
 | `agent-binary` | Traefik Manager Agent, Binary - Agent only | `tma` binary as a systemd service |
 
+`tm-docker` also runs next to a Traefik that is a Linux service: see [tm-docker with a native Traefik](#tm-docker-with-a-native-traefik).
+
 `tm install --mode <mode>` skips the menu. `--mode agent` (or `TMA_INSTALL=1`) asks only which agent method. The wizard keeps the same sections and review screen as before and writes nothing until you confirm. Full details per mode: [traefik-manager.xyzlab.dev/tm-cli](https://traefik-manager.xyzlab.dev/tm-cli)
 
 ---
@@ -152,6 +154,57 @@ tm install --mode agent-docker --api-key <key> --traefik-url http://traefik:8080
 ```bash
 tm install --dry-run --answers answers.yml --output ./out
 ```
+
+### tm-docker with a native Traefik
+
+`restart.traefik_systemd: true` in a `tm-docker` answers file (or "Linux service" in the wizard) means Traefik runs as a systemd service on the same host:
+
+```yaml
+mode: tm-docker
+dir: /opt/traefik-manager
+hosts: {manager: manager.example.com}
+config: {layout: directory, dir: /etc/traefik/dynamic}
+mounts:
+  access_logs: true
+  access_log_path: /var/log/traefik/access.log
+  certs: true
+  acme_path: /var/lib/traefik/acme.json
+  static_config: true
+  static_config_path: /etc/traefik/traefik.yml
+restart: {method: poison-pill, traefik_systemd: true, traefik_service: traefik}
+crowdsec: {mode: connect, lapi_url: http://127.0.0.1:8081}
+network: {traefik_api_port: "8080"}
+access: {port: "5955"}
+```
+
+| Part | Native Traefik | Docker Traefik |
+|---|---|---|
+| Network | `network_mode: host`, no `ports:`, no compose network | Compose network, `ports:` when not via Traefik |
+| Listens on | `127.0.0.1:<access.port>` (`GUNICORN_BIND`), never `0.0.0.0` | `0.0.0.0:5000` in the container |
+| Reached through | File route `traefik-manager.yml` in `config.dir`, written when `hosts.manager` is set | Docker labels or the host port |
+| Dynamic config | `config.dir` (or `config.path`) mounted at `/app/config/dynamic` | `./config` |
+| Restart | `dirname(restart.signal_file)` mounted at `/signals`, `traefik-restart.path` restarts `restart.traefik_service` | Named volume, socket proxy or socket |
+| Runs as | uid:gid of the `traefik-manager` user (`user:`), created when missing | Image default |
+| Traefik API | `TRAEFIK_API_URL=http://127.0.0.1:<network.traefik_api_port>` | `http://traefik:8080` |
+
+| Key | Native Traefik |
+|---|---|
+| `access.port` | Port on 127.0.0.1, default `5000`. `access.via_traefik` does not apply |
+| `config.dir`, `config.path` | Clean absolute paths, no `..`, no `:` |
+| `restart.method` | `poison-pill` or `none`. `restart.signal_file` defaults to `/var/lib/traefik-manager/signals/restart.sig` |
+| `crowdsec.mode` | `connect` or `none`. `crowdsec.machine_id` defaults to `traefik-manager` when `CROWDSEC_MACHINE_PASSWORD` is set |
+| `tls.method` | The route uses the TLS entry point and resolver of the Traefik static config. When none is found: `websecure` and `letsencrypt` with `tls.method: http`, `web` without |
+| `COOKIE_SECURE` | `true` when `hosts.manager` is set |
+
+| Ownership | tm |
+|---|---|
+| `config.dir` and the signal directory, missing | Creates them for `traefik-manager` |
+| Same, existing | Uses them when `traefik-manager` can write them (owner or group), refuses otherwise and never changes their owner |
+| `./config`, `./backups` | Gives them to `traefik-manager` when tm creates them |
+| `traefik.yml`, `acme.json`, access log | Warns when `traefik-manager` cannot use them |
+| `traefik-restart.path`, `.service` | Written only when missing, then enabled |
+
+`tm doctor` checks the host network, that no port is published, the loopback bind, the watcher and that the container user can write the dynamic config and signal directories. With `config.layout: single` no route file is written: add the route in Traefik Manager.
 
 ---
 
@@ -305,6 +358,16 @@ Secrets stay in the compose file or unit until the first `tm reconfigure`, which
 - .tm/state.yml
 - config/dynamic.yml                      (or config directory)
 - backups/
+
+/opt/traefik-manager/                     tm-docker, native Traefik
+- docker-compose.yml
+- .env
+- .tm/state.yml
+- config/                                 (manager.yml)
+- backups/
+/etc/traefik/dynamic/traefik-manager.yml  (route, with hosts.manager)
+/etc/systemd/system/traefik-restart.path  (when missing)
+/etc/systemd/system/traefik-restart.service
 
 /opt/traefik-manager-agent/               agent-docker
 - docker-compose.yml

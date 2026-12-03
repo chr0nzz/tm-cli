@@ -426,6 +426,10 @@ func (a *Answers) Finalize() {
 				a.Network.Name = DefaultTMNetwork
 			}
 		}
+		if a.NativeTraefik() {
+			a.finalizeNativeTraefik()
+			break
+		}
 		if a.Access.ViaTraefik {
 			a.Access.Port = ""
 		} else {
@@ -485,6 +489,27 @@ func (a *Answers) Finalize() {
 	}
 }
 
+func (a *Answers) finalizeNativeTraefik() {
+	a.Access.ViaTraefik = false
+	if a.Access.Port == "" {
+		a.Access.Port = "5000"
+	}
+	if a.Hosts.Manager == "" {
+		a.TLS = TLS{Method: TLSNone}
+	}
+	if a.Restart.TraefikService == "" {
+		a.Restart.TraefikService = "traefik"
+	}
+	if !a.UsesRestart() {
+		a.Restart.Method = RestartNone
+		return
+	}
+	a.Restart.Method = RestartPoisonPill
+	if a.Restart.SignalFile == "" || a.Restart.SignalFile == DefaultSignalFile {
+		a.Restart.SignalFile = DefaultNativeSignalFile
+	}
+}
+
 func (a *Answers) finalizeCrowdSec() {
 	switch a.CrowdSec.Mode {
 	case CrowdSecInstall:
@@ -516,6 +541,13 @@ func (a *Answers) finalizeCrowdSec() {
 	if a.CrowdSec.Mode == CrowdSecInstall {
 		a.CrowdSec.MachineID = CrowdSecMachineID
 	}
+	if a.nativeMachineDefault() && a.Secrets[SecretCrowdSecMachinePassword] != "" {
+		a.CrowdSec.MachineID = CrowdSecMachineID
+	}
+}
+
+func (a *Answers) nativeMachineDefault() bool {
+	return a.NativeTraefik() && a.CrowdSec.Mode == CrowdSecConnect && a.CrowdSec.MachineID == ""
 }
 
 func (a *Answers) BouncerPluginAvailable() bool {
@@ -523,6 +555,14 @@ func (a *Answers) BouncerPluginAvailable() bool {
 		return false
 	}
 	return a.Mode.HasTraefik() || a.Mounts.StaticConfig
+}
+
+func (a *Answers) NativeTraefik() bool {
+	return a.Mode == ModeTMDocker && a.Restart.TraefikSystemd
+}
+
+func (a *Answers) ManagerHostPort() string {
+	return "127.0.0.1:" + a.Access.Port
 }
 
 func (a *Answers) UsesRestart() bool {
@@ -706,7 +746,11 @@ func (a *Answers) Validate() error {
 		if a.Network.Name == "" {
 			return fmt.Errorf("network.name is required")
 		}
-		if a.Access.ViaTraefik {
+		if a.NativeTraefik() {
+			if err := a.validateNativeTraefik(); err != nil {
+				return err
+			}
+		} else if a.Access.ViaTraefik {
 			if a.Hosts.Manager == "" {
 				return fmt.Errorf("hosts.manager is required when access.via_traefik is true")
 			}
@@ -768,6 +812,63 @@ func (a *Answers) Validate() error {
 		if a.Agent.Git.Enabled && a.Agent.Git.Repo == "" {
 			return fmt.Errorf("agent.git.repo is required when git backup is enabled")
 		}
+	}
+	return nil
+}
+
+func (a *Answers) validateNativeTraefik() error {
+	if err := port("access.port", a.Access.Port); err != nil {
+		return fmt.Errorf("%w: with a native Traefik, Traefik Manager listens on 127.0.0.1 only and access.port is just the port", err)
+	}
+	if err := port("network.traefik_api_port", a.Network.TraefikAPIPort); err != nil {
+		return err
+	}
+	if a.Access.Port == a.Network.TraefikAPIPort {
+		return fmt.Errorf("access.port %s is the Traefik API port: change access.port", a.Access.Port)
+	}
+	if a.CrowdSec.Mode == CrowdSecInstall {
+		return fmt.Errorf("crowdsec.mode install is not available for tm-docker with a native Traefik: install CrowdSec on the host and use crowdsec.mode connect")
+	}
+	if a.UsesRestart() && a.Restart.Method != RestartPoisonPill {
+		return fmt.Errorf("restart.method must be poison-pill with a native Traefik: the traefik-restart.path unit restarts %s", a.Restart.TraefikService)
+	}
+	paths := []struct {
+		field string
+		value string
+		on    bool
+	}{
+		{"config.dir", a.Config.Dir, a.Config.Layout == LayoutDirectory},
+		{"config.path", a.Config.Path, a.Config.Layout == LayoutSingle},
+		{"mounts.access_log_path", a.Mounts.AccessLogPath, a.Mounts.AccessLogs},
+		{"mounts.acme_path", a.Mounts.AcmePath, a.Mounts.Certs},
+		{"mounts.static_config_path", a.Mounts.StaticConfigPath, a.Mounts.StaticConfig},
+		{"restart.signal_file", a.Restart.SignalFile, a.UsesRestart()},
+	}
+	for _, p := range paths {
+		if !p.on {
+			continue
+		}
+		if err := hostMountPath(p.field, p.value); err != nil {
+			return err
+		}
+	}
+	if a.UsesRestart() {
+		if filepath.Dir(a.Restart.SignalFile) == "/" {
+			return fmt.Errorf("restart.signal_file must be in its own directory, the whole directory is mounted into the container, got %q", a.Restart.SignalFile)
+		}
+	}
+	return nil
+}
+
+func hostMountPath(field, value string) error {
+	if err := absPath(field, value); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(value, "/") || filepath.Clean(value) != value || value == "/" {
+		return fmt.Errorf("%s must be a clean absolute path without .. or a trailing slash, got %q", field, value)
+	}
+	if strings.ContainsAny(value, ":,\"$`\\ ") {
+		return fmt.Errorf("%s contains characters that are not allowed in a mount path: %q", field, value)
 	}
 	return nil
 }
@@ -1129,6 +1230,11 @@ func (a *Answers) MissingSecrets() []string {
 }
 
 func (a *Answers) LoadSecretsFromEnv() {
+	if a.nativeMachineDefault() && a.Secrets[SecretCrowdSecMachinePassword] == "" {
+		if v := os.Getenv(SecretCrowdSecMachinePassword); v != "" {
+			a.SetSecret(SecretCrowdSecMachinePassword, v)
+		}
+	}
 	for _, s := range a.SecretSpecs() {
 		if a.Secrets[s.Key] != "" {
 			continue

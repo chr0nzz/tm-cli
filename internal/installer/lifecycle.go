@@ -133,6 +133,9 @@ func (in *Installer) Services(ctx context.Context, st *state.State) []ServiceSta
 			status, image := containerStatus(ctx, name)
 			out = append(out, ServiceStatus{Name: name, Status: status, Image: image})
 		}
+		if a.NativeTraefik() && a.UsesRestart() {
+			out = append(out, ServiceStatus{Name: restartPathUnit, Status: unitStatus(ctx, restartPathUnit)})
+		}
 	}
 	if st.Mode.IsSystemd() {
 		var units []string
@@ -196,6 +199,9 @@ func (in *Installer) URLs(st *state.State) [][2]string {
 		}
 		return append(urls, [2]string{"Traefik Manager", "http://" + ip + ":" + a.Native.Port})
 	case answers.ModeTMDocker:
+		if a.NativeTraefik() {
+			return nativeTraefikURLs(a)
+		}
 		if a.Access.ViaTraefik {
 			return [][2]string{{"Traefik Manager", a.Scheme() + "://" + a.Hosts.Manager}}
 		}
@@ -225,7 +231,9 @@ func (in *Installer) CheckHealth(ctx context.Context, st *state.State) Health {
 		url = a.Scheme() + "://127.0.0.1"
 		hostHeader = a.Hosts.Manager
 	case answers.ModeTMDocker:
-		if a.Access.ViaTraefik {
+		if a.NativeTraefik() {
+			url = "http://" + a.ManagerHostPort()
+		} else if a.Access.ViaTraefik {
 			url = a.Scheme() + "://127.0.0.1"
 			hostHeader = a.Hosts.Manager
 		} else {
@@ -811,6 +819,9 @@ func (in *Installer) Uninstall(ctx context.Context, st *state.State, opts Uninst
 			return err
 		}
 		in.UI.OK("containers removed")
+		if a.NativeTraefik() {
+			in.removeNativeRoute(st)
+		}
 		if opts.Purge {
 			if err := host.Remove(st.Dir, true); err != nil {
 				return err
