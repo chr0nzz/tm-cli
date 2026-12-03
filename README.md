@@ -184,7 +184,7 @@ Every download is HTTPS only, also after redirects, and has a size limit. A Trae
 
 `tm update` exits with an error when the app it just updated is not running, keeps restarting, or stopped answering on its own port. It waits up to 90 seconds, saves its state and prints the status first, and rolls nothing back: check `tm logs`. An app that runs but that tm cannot reach is not an error.
 
-Ctrl-C or SIGTERM during `tm update` stops the build it started, saves the state and exits with 130. When the update stopped before its build finished, `tm status` and `tm update --check` say so and the next `tm update` finishes it.
+Ctrl-C or SIGTERM during `tm update` stops the build it started (only processes of the build user), saves the state and exits with 130. When the update stopped before its build finished, `tm status` and `tm update --check` say so and the next `tm update` finishes it.
 
 A Linux service update builds as the user that owns the install directory and runs the service, never as root. When they differ, or belong to root, `tm update` stops and prints the steps in [Changing the service user](#changing-the-service-user).
 

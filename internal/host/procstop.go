@@ -16,15 +16,48 @@ var (
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		args := append([]string{"-n", "-u", user, "kill", "-TERM", "--"}, targets...)
-		if err := Command(ctx, "sudo", args...).Run(); err == nil {
-			return nil
-		}
-		return Command(ctx, "sudo", append([]string{"-n", "kill", "-TERM", "--"}, targets...)...).Run()
+		return Command(ctx, "sudo", args...).Run()
 	}
 )
 
 type procEntry struct {
 	ppid, session int
+	uid           int
+}
+
+func procUID(pid string) int {
+	data, err := os.ReadFile(filepath.Join(procDir, pid, "status"))
+	if err != nil {
+		return -1
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok || k != "Uid" {
+			continue
+		}
+		f := strings.Fields(v)
+		if len(f) == 0 {
+			return -1
+		}
+		uid, err := strconv.Atoi(f[0])
+		if err != nil {
+			return -1
+		}
+		return uid
+	}
+	return -1
+}
+
+func userID(user string) (int, bool) {
+	if n, ok := strings.CutPrefix(user, "#"); ok {
+		uid, err := strconv.ParseUint(n, 10, 32)
+		return int(uid), err == nil
+	}
+	acct, err := LookupAccount(user)
+	if err != nil {
+		return 0, false
+	}
+	return int(acct.UID), true
 }
 
 func readProcs() map[int]procEntry {
@@ -56,12 +89,12 @@ func readProcs() map[int]procEntry {
 		if err1 != nil || err2 != nil {
 			continue
 		}
-		out[pid] = procEntry{ppid: ppid, session: sid}
+		out[pid] = procEntry{ppid: ppid, session: sid, uid: procUID(e.Name())}
 	}
 	return out
 }
 
-func buildTargets(root int, procs map[int]procEntry) []string {
+func buildTargets(root, uid int, procs map[int]procEntry) []string {
 	children := map[int][]int{}
 	for pid, p := range procs {
 		children[p.ppid] = append(children[p.ppid], pid)
@@ -76,7 +109,9 @@ func buildTargets(root int, procs map[int]procEntry) []string {
 			continue
 		}
 		seen[pid] = true
-		below = append(below, pid)
+		if procs[pid].uid == uid {
+			below = append(below, pid)
+		}
 		queue = append(queue, children[pid]...)
 	}
 	var targets []string
@@ -92,8 +127,10 @@ func buildTargets(root int, procs map[int]procEntry) []string {
 }
 
 func stopBuild(pid int, user string) error {
-	if targets := buildTargets(pid, readProcs()); len(targets) > 0 {
-		_ = signalAs(user, targets)
+	if uid, ok := userID(user); ok {
+		if targets := buildTargets(pid, uid, readProcs()); len(targets) > 0 {
+			_ = signalAs(user, targets)
+		}
 	}
 	return syscall.Kill(pid, syscall.SIGTERM)
 }
