@@ -692,3 +692,63 @@ func TestUpdatesRefuseBadComponentRecords(t *testing.T) {
 		t.Fatalf("nothing may run, ran %v", f.ran)
 	}
 }
+
+func TestTraefikPingOnlyUsesLoopback(t *testing.T) {
+	st := agentBinaryState(t)
+	cases := map[string]bool{
+		"http://127.0.0.1:8080/ping":           true,
+		"http://127.8.9.10:8080/ping":          true,
+		"http://[::1]:8080/ping":               true,
+		"http://localhost:8080/ping":           true,
+		"https://LOCALHOST:8443/ping":          true,
+		"http://192.168.1.5:8080/ping":         false,
+		"http://10.0.0.1:8080/ping":            false,
+		"http://example.com:8080/ping":         false,
+		"http://127.0.0.1.example.com:80/ping": false,
+		"http://u:p@127.0.0.1:8080/ping":       false,
+		"http://[::ffff:10.0.0.1]:8080/ping":   false,
+		"http://0.0.0.0:8080/ping":             false,
+		"file:///etc/passwd":                   false,
+		"gopher://127.0.0.1:70/":               false,
+		"http://127.0.0.1/ping":                false,
+	}
+	for raw, keep := range cases {
+		got := traefikPing(st, &state.NativeTraefik{Binary: "/usr/bin/traefik", Unit: "traefik", PingURL: raw, Adopted: true})
+		if keep && got != raw || !keep && got != "" {
+			t.Errorf("%s: got %q", raw, got)
+		}
+	}
+}
+
+func TestUpdateTraefikWithARemotePingChecksTheUnit(t *testing.T) {
+	f := newFakeHost(t)
+	releases("v3.9.1", "v3.9.1")
+	bin := "/opt/traefik/traefik"
+	f.existing[bin] = true
+	version := "v3.8.0"
+	active := 0
+	f.outputs = func(line string) (string, error) {
+		switch line {
+		case bin + " version":
+			return "Version: " + version, nil
+		case "systemctl is-active traefik":
+			active++
+			return "active", nil
+		}
+		return "", errors.New("unexpected")
+	}
+	f.onRun = func(line string) error {
+		if line == "mv -f "+bin+".new "+bin {
+			version = "v3.9.1"
+		}
+		return nil
+	}
+	st := agentBinaryState(t)
+	tr := &state.NativeTraefik{Binary: bin, Unit: "traefik", PingURL: "http://192.0.2.1:8080/ping", Adopted: true}
+	if err := quiet().UpdateTraefikBinary(context.Background(), st, tr, false); err != nil {
+		t.Fatal(err)
+	}
+	if active == 0 {
+		t.Fatal("a ping URL off this host must fall back to the unit check")
+	}
+}

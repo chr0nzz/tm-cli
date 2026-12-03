@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -88,9 +90,25 @@ func traefikRecord(st *state.State) *state.NativeTraefik {
 
 func traefikPing(st *state.State, t *state.NativeTraefik) string {
 	if t.PingURL != "" || t.Adopted {
+		if !loopbackURL(t.PingURL) {
+			return ""
+		}
 		return t.PingURL
 	}
 	return "http://127.0.0.1:" + st.Answers.Network.TraefikAPIPort + "/ping"
+}
+
+func loopbackURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.User != nil || u.Port() == "" {
+		return false
+	}
+	h := u.Hostname()
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 func nativeComponents(st *state.State) bool {
@@ -132,7 +150,7 @@ func (in *Installer) adoptNative(st *state.State, opts UpdateOptions) error {
 		} else {
 			st.Traefik = t
 			check := "the unit staying active, no ping endpoint found"
-			if t.PingURL != "" {
+			if loopbackURL(t.PingURL) {
 				check = t.PingURL
 			}
 			in.UI.OK(fmt.Sprintf("adopted Traefik at %s (unit %s, health check: %s)", t.Binary, t.Unit, check))
