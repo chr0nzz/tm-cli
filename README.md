@@ -213,6 +213,7 @@ access: {port: "5955", middlewares: [tailnet-only@file]}
 |---|---|
 | Host network | The container reaches every service on the host loopback (Traefik API, CrowdSec LAPI, others). Any local user reaches `127.0.0.1:<access.port>` directly, around Traefik middlewares: keep Traefik Manager auth on, auth off behind forward-auth is not safe here |
 | Traefik as root | Write access to `traefik.yml` (`mounts.static_config`) is effectively root on the host |
+| `access.middlewares` | Guards the route through Traefik, not Traefik Manager itself: Traefik Manager writes the dynamic config folder and can change or drop them |
 
 `tm doctor` checks the host network, that no port is published, the loopback bind, the watcher, that the container user can write the dynamic config and signal directories and `traefik.yml`, and can read `acme.json` and the access log.
 
@@ -222,7 +223,9 @@ access: {port: "5955", middlewares: [tailnet-only@file]}
 | Existing install | `sudo tm update --adopt --check` records both, then shows them |
 | `tm update`, `tm update traefik`, `tm update crowdsec` | App through compose, Traefik binary and CrowdSec package like a Linux service install. `--pin`, `--major`, `--hub` apply |
 | `tm status`, `tm update --check` | List the Traefik and CrowdSec units and versions |
-| `tm restart` | Restarts the container, then the recorded Traefik and CrowdSec units. `tm restart traefik`, `tm restart crowdsec` restart one unit | With `config.layout: single` no route file is written: add the route in Traefik Manager.
+| `tm restart` | Restarts the container, then the recorded Traefik and CrowdSec units. `tm restart traefik`, `tm restart crowdsec` restart one unit |
+
+With `config.layout: single` no route file is written: add the route in Traefik Manager.
 
 ---
 
@@ -252,6 +255,13 @@ access: {port: "5955", middlewares: [tailnet-only@file]}
 | `--hub` | Also runs `cscli hub update` and `cscli hub upgrade` |
 
 A Traefik binary update verifies the release checksum, keeps the old binary as `traefik.prev` with its owner and file capabilities, swaps the binary atomically and restarts the unit. If `/ping` does not answer within 30 seconds (or the unit is not active, when Traefik has no ping endpoint), the previous binary is restored.
+
+| Traefik binary update | Rule |
+|---|---|
+| Binary and every parent folder | Owned by root, not writable by group or others, no symbolic link. Refused otherwise |
+| Binary from a package (`dpkg`, `rpm`, `pacman`) | Refused: update it with the package manager |
+| Health check | `/ping` only on `127.0.0.0/8`, `::1` or `localhost`. Any other address: the unit must stay active |
+| Recorded unit, package, binary | Service unit names, an absolute path to a file named `traefik`. tm refuses a state file with anything else |
 
 `tm update` exits with an error when the app it just updated is not running, keeps restarting, or stopped answering on its own port. It waits up to 90 seconds, saves its state and prints the status first, and rolls nothing back: check `tm logs`. An app that runs but that tm cannot reach is not an error.
 
