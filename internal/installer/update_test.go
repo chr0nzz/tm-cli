@@ -444,3 +444,65 @@ func TestNativeUpdateFailsWhenTheAppStopsAnswering(t *testing.T) {
 		}
 	}
 }
+
+func fakeSystemctl(t *testing.T) string {
+	t.Helper()
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	scripts := map[string]string{
+		"sudo":      "#!/bin/sh\nexec \"$@\"\n",
+		"systemctl": "#!/bin/sh\necho \"$*\" >> " + log + "\ncase \"$1\" in is-active) echo active ;; esac\n",
+	}
+	for name, body := range scripts {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return log
+}
+
+func TestRestartAndStatusIncludeAdoptedUnits(t *testing.T) {
+	cases := []struct {
+		name    string
+		mode    answers.Mode
+		adopt   bool
+		restart string
+		status  string
+	}{
+		{"tm-native with adopted units", answers.ModeTMNative, true, "restart crowdsec,restart proxy,restart traefik-manager", "proxy,crowdsec,traefik-manager"},
+		{"tm-native alone", answers.ModeTMNative, false, "restart traefik-manager", "traefik-manager"},
+		{"agent binary with adopted units", answers.ModeAgentBinary, true, "restart crowdsec,restart proxy,restart tma", "proxy,crowdsec,tma"},
+		{"full-native", answers.ModeFullNative, false, "restart traefik,restart traefik-manager", "traefik,traefik-manager"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			log := fakeSystemctl(t)
+			a := answers.Defaults(c.mode)
+			a.Finalize()
+			st := state.New(a, "test", "")
+			if c.adopt {
+				st.Traefik = &state.NativeTraefik{Binary: "/opt/traefik/traefik", Unit: "proxy", Adopted: true}
+				st.CrowdSec = &state.NativeCrowdSec{Unit: "crowdsec", Package: "crowdsec", Adopted: true}
+			}
+			in := quiet()
+			var names []string
+			for _, s := range in.Services(context.Background(), st) {
+				if !strings.Contains(s.Name, ".path") {
+					names = append(names, strings.TrimSuffix(s.Name, ".service"))
+				}
+			}
+			if got := strings.Join(names, ","); got != c.status {
+				t.Fatalf("status lists %q, want %q", got, c.status)
+			}
+			_ = os.Remove(log)
+			if err := in.Control(context.Background(), st, "restart", ""); err != nil {
+				t.Fatal(err)
+			}
+			data, _ := os.ReadFile(log)
+			if got := strings.ReplaceAll(strings.TrimSpace(string(data)), "\n", ","); got != c.restart {
+				t.Fatalf("restart ran %q, want %q", got, c.restart)
+			}
+		})
+	}
+}
