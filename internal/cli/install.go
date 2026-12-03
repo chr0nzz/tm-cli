@@ -116,7 +116,12 @@ func runInstall(f installFlags, dirFlag string) error {
 			return err
 		}
 		if existing != nil {
+			lock, err := lockInstall(existing)
+			if err != nil {
+				return err
+			}
 			proceed, err := handleExisting(ctx, u, inst, existing, a, tty, interactive, f.yes, a.Mode.IsDocker())
+			lock.Unlock()
 			if err != nil || !proceed {
 				return err
 			}
@@ -145,6 +150,11 @@ func runInstall(f installFlags, dirFlag string) error {
 		_, err := inst.Install(ctx, a, installer.Options{DryRun: true, OutputDir: f.output})
 		return err
 	}
+	lock, err := state.LockFor(state.PathFor(a))
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
 	existing, err := existingInstall(a, u)
 	if err != nil {
 		return err

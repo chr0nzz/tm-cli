@@ -98,6 +98,17 @@ func resolveState(cmd *cobra.Command, u *ui.UI) (*state.State, error) {
 	return st, nil
 }
 
+func lockInstall(st *state.State) (*state.Lock, error) {
+	if st.Path != "" {
+		return state.LockFor(st.Path)
+	}
+	a := st.Answers
+	if a.Dir == "" {
+		a.Dir = st.Dir
+	}
+	return state.LockFor(state.PathFor(&a))
+}
+
 func handleAbort(err error) error {
 	if errors.Is(err, huh.ErrUserAborted) || errors.Is(err, installer.ErrAborted) || errors.Is(err, context.Canceled) {
 		fmt.Fprintln(os.Stderr)
