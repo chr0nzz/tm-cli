@@ -811,3 +811,83 @@ func TestCertRemovalRoundTrips(t *testing.T) {
 		t.Fatalf("the default is omitted from answers files:\n%s", data)
 	}
 }
+
+func TestValidateRejectsUnicodeLineBreaks(t *testing.T) {
+	tmDocker := func() *Answers {
+		a := Defaults(ModeTMDocker)
+		a.Dir = "/srv/tm"
+		a.Hosts.Manager = "tm.example.com"
+		a.TLS = TLS{Method: TLSHTTP, Email: "me@example.com"}
+		a.Mounts.AccessLogs = true
+		a.Mounts.AccessLogPath = "/var/log/traefik/access.log"
+		return a
+	}
+	dnsOther := func() *Answers {
+		a := Defaults(ModeFull)
+		a.Domain = "example.com"
+		a.TLS = TLS{Method: TLSDNS, Provider: DNSProviderOther, LegoProvider: "hetzner", Email: "me@example.com", Vars: map[string]string{"CF_ZONE": "example"}}
+		return a
+	}
+	agent := func() *Answers {
+		a := Defaults(ModeAgentDocker)
+		a.SetSecret(SecretTMAAPIKey, "k")
+		a.Agent.TraefikURL = "http://traefik:8080"
+		a.Agent.BasicAuth = true
+		a.Agent.BasicAuthUser = "admin"
+		return a
+	}
+	cases := []struct {
+		name   string
+		base   func() *Answers
+		break_ func(a *Answers)
+	}{
+		{"NEL in access_log_path", tmDocker, func(a *Answers) {
+			a.Mounts.AccessLogPath = "/var/log/a.log\u0085      - /:/host"
+		}},
+		{"NEL in a tls var", dnsOther, func(a *Answers) { a.TLS.Vars["CF_ZONE"] = "x\u0085EVIL=1" }},
+		{"U+2028 in access_log_path", tmDocker, func(a *Answers) { a.Mounts.AccessLogPath = "/var/log/a\u2028b.log" }},
+		{"U+2029 in a tls var", dnsOther, func(a *Answers) { a.TLS.Vars["CF_ZONE"] = "x\u2029y" }},
+		{"BOM in a tls var", dnsOther, func(a *Answers) { a.TLS.Vars["CF_ZONE"] = "x\ufeffy" }},
+		{"C1 control in the email", tmDocker, func(a *Answers) { a.TLS.Email = "me\u0085x@example.com" }},
+		{"U+2028 in the email", tmDocker, func(a *Answers) { a.TLS.Email = "me\u2028x@example.com" }},
+		{"U+2028 in a secret", tmDocker, func(a *Answers) { a.SetSecret("CF_DNS_API_TOKEN", "tok\u2028X=1") }},
+		{"U+2028 in agent traefik_url", agent, func(a *Answers) { a.Agent.TraefikURL = "http://t:8080\u2028x" }},
+		{"U+2028 in agent basic_auth_user", agent, func(a *Answers) { a.Agent.BasicAuthUser = "admin\u2028x" }},
+		{"NEL in agent basic_auth_user", agent, func(a *Answers) { a.Agent.BasicAuthUser = "admin\u0085x" }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ok := c.base()
+			ok.Finalize()
+			if err := ok.Validate(); err != nil {
+				t.Fatalf("base answers must validate: %v", err)
+			}
+			a := c.base()
+			c.break_(a)
+			a.Finalize()
+			if err := a.Validate(); err == nil {
+				t.Fatal("expected Validate to reject this")
+			}
+		})
+	}
+}
+
+func TestValidateKeepsNonASCIIText(t *testing.T) {
+	a := Defaults(ModeTMDocker)
+	a.Dir = "/srv/tm"
+	a.Hosts.Manager = "tm.example.com"
+	a.TLS = TLS{Method: TLSHTTP, Email: "me@example.com"}
+	a.Mounts.AccessLogs = true
+	a.Mounts.AccessLogPath = "/var/log/träfik/access.log"
+	a.Finalize()
+	if err := a.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	b := Defaults(ModeFull)
+	b.Domain = "example.com"
+	b.TLS = TLS{Method: TLSDNS, Provider: DNSProviderOther, LegoProvider: "hetzner", Email: "me@example.com", Vars: map[string]string{"CF_ZONE": "zürich-café"}}
+	b.Finalize()
+	if err := b.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}

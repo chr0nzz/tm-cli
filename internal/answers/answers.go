@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -817,7 +818,7 @@ var (
 
 func hasControl(v string) bool {
 	for _, r := range v {
-		if r < 0x20 || r == 0x7f {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || r == '\ufeff' {
 			return true
 		}
 	}
@@ -894,6 +895,9 @@ func (a *Answers) validateNames() error {
 		}
 	}
 	if a.TLS.Method != TLSNone && a.TLS.Email != "" {
+		if hasControl(a.TLS.Email) {
+			return fmt.Errorf("tls.email contains a control character")
+		}
 		if err := matches("tls.email", a.TLS.Email, emailRe); err != nil {
 			return err
 		}
