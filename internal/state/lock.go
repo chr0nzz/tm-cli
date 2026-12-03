@@ -201,7 +201,7 @@ func checkLockFile(f *os.File, path string, euid uint32, dir lockDirInfo) error 
 
 func fixLockOwner(f *os.File, path string, owner, euid uint32, dir lockDirInfo) error {
 	if !lockOwnerAllowed(owner, euid, dir.owner) {
-		if euid != 0 || !dir.root {
+		if euid != 0 || dir.owner != 0 {
 			return fmt.Errorf("%s belongs to uid %d, not to root or the owner of the install: remove it and run tm again", path, owner)
 		}
 		owner = 0

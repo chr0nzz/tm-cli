@@ -481,7 +481,7 @@ func TestLockOwnerFixesAsRoot(t *testing.T) {
 	}{
 		{"foreign file in a root directory goes back to root", 1001, lockDirInfo{owner: 0, root: true}, [][2]int{{0, 0}}, false},
 		{"foreign file in a user directory is refused", 1001, lockDirInfo{owner: 1000, gid: 1000}, nil, true},
-		{"foreign file in a writable root directory is refused", 1001, lockDirInfo{owner: 0}, nil, true},
+		{"foreign file in a group-writable root directory goes back to root", 1001, lockDirInfo{owner: 0, gid: 1002}, [][2]int{{0, 0}}, false},
 		{"root file is handed to the directory owner", 0, lockDirInfo{owner: 1000, gid: 1001}, [][2]int{{1000, 1001}}, false},
 		{"owner file stays", 1000, lockDirInfo{owner: 1000, gid: 1000}, nil, false},
 		{"root file in a root directory stays", 0, lockDirInfo{owner: 0, root: true}, nil, false},
