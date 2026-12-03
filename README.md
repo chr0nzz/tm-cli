@@ -186,8 +186,9 @@ access: {port: "5955"}
 
 | Key | Native Traefik |
 |---|---|
-| `access.port` | Port on 127.0.0.1, default `5000`. `access.via_traefik` does not apply |
-| `config.dir`, `config.path` | Clean absolute paths, no `..`, no `:` |
+| `access.port` | Port on 127.0.0.1, `1` to `65535`, digits only, default `5000`. `access.via_traefik` does not apply |
+| `config.dir`, `config.path`, mount paths | Clean absolute paths, no `..`, `:` or `%` |
+| `restart.traefik_service` | A service name: `traefik` or `traefik.service` |
 | `restart.method` | `poison-pill` or `none`. `restart.signal_file` defaults to `/var/lib/traefik-manager/signals/restart.sig` |
 | `crowdsec.mode` | `connect` or `none`. `crowdsec.machine_id` defaults to `traefik-manager` when `CROWDSEC_MACHINE_PASSWORD` is set |
 | `tls.method` | The route uses the TLS entry point and resolver of the Traefik static config. When none is found: `websecure` and `letsencrypt` with `tls.method: http`, `web` without |
@@ -197,9 +198,15 @@ access: {port: "5955"}
 |---|---|
 | `config.dir` and the signal directory, missing | Creates them for `traefik-manager` |
 | Same, existing | Uses them when `traefik-manager` can write them (owner or group), refuses otherwise and never changes their owner |
-| `./config`, `./backups` | Gives them to `traefik-manager` when tm creates them |
-| `traefik.yml`, `acme.json`, access log | Warns when `traefik-manager` cannot use them |
+| Any of them, writable by every user, or a symbolic link | Refuses |
+| `./config`, `./backups` | Gives them to `traefik-manager` when tm creates them, leaves existing ones as they are |
+| `traefik.yml`, `acme.json`, access log | Must exist as regular files, refuses otherwise (`--dry-run` warns). Warns when `traefik-manager` cannot use them |
 | `traefik-restart.path`, `.service` | Written only when missing, then enabled |
+
+| Know before use | |
+|---|---|
+| Host network | The container reaches every service on the host loopback (Traefik API, CrowdSec LAPI, others). Any local user reaches `127.0.0.1:<access.port>` directly, around Traefik middlewares: keep Traefik Manager auth on, auth off behind forward-auth is not safe here |
+| Traefik as root | Write access to `traefik.yml` (`mounts.static_config`) is effectively root on the host |
 
 `tm doctor` checks the host network, that no port is published, the loopback bind, the watcher and that the container user can write the dynamic config and signal directories. With `config.layout: single` no route file is written: add the route in Traefik Manager.
 
