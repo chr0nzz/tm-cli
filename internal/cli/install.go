@@ -31,6 +31,7 @@ type installFlags struct {
 	dryRun     bool
 	yes        bool
 	channel    string
+	images     imageFlags
 }
 
 func newInstallCmd() *cobra.Command {
@@ -45,7 +46,11 @@ Non-interactive: --answers file.yml (see --dump-answers), secrets from env vars 
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir, _ := cmd.Flags().GetString("dir")
-			return handleAbort(runInstall(f, dir))
+			images, err := imageChange(cmd, f.images)
+			if err != nil {
+				return err
+			}
+			return handleAbort(runInstall(f, dir, images))
 		},
 	}
 	cmd.Flags().StringVar(&f.mode, "mode", "", "install mode ("+strings.Join(modeNames(), "|")+"|agent)")
@@ -58,6 +63,7 @@ Non-interactive: --answers file.yml (see --dump-answers), secrets from env vars 
 	cmd.Flags().BoolVarP(&f.yes, "yes", "y", false, "assume yes for confirmations and skip the firewall pause")
 	cmd.Flags().StringVar(&f.channel, "channel", "", "release channel: stable or beta (beta tracks the next release)")
 	_ = cmd.Flags().MarkHidden("channel")
+	addImageFlags(cmd, &f.images)
 	return cmd
 }
 
@@ -69,7 +75,7 @@ func modeNames() []string {
 	return names
 }
 
-func runInstall(f installFlags, dirFlag string) error {
+func runInstall(f installFlags, dirFlag string, images installer.ImageChange) error {
 	ctx, cancel := signalContext()
 	defer cancel()
 	u := ui.New()
@@ -102,9 +108,19 @@ func runInstall(f installFlags, dirFlag string) error {
 	if f.channel != "" {
 		a.Channel = f.channel
 	}
+	if images.Registry != nil {
+		a.Images.Registry = *images.Registry
+	}
+	if images.Tag != nil {
+		a.Images.Tag = *images.Tag
+	}
+	if err := a.ValidateImages(); err != nil {
+		return err
+	}
 	a.LoadSecretsFromEnv()
 	a.Finalize()
 	inst := newInstaller(u, f.yes)
+	inst.Images = images
 	if !f.dryRun {
 		if err := preflightTools(ctx, u, a, f.yes, interactive); err != nil {
 			return err

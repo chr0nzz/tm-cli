@@ -62,7 +62,7 @@ func newFullView(a *answers.Answers) fullView {
 	single := a.Config.Layout == answers.LayoutSingle
 	install := a.CrowdSec.Mode == answers.CrowdSecInstall
 	v := fullView{
-		Image:           answers.ManagerImage + ":" + a.ImageTag(),
+		Image:           a.ManagerImageRef(),
 		Network:         a.Network.Name,
 		NetworkExternal: a.Network.External,
 		SocketProxy:     proxy,

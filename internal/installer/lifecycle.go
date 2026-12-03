@@ -273,21 +273,34 @@ func (in *Installer) waitHealthy(ctx context.Context, st *state.State, timeout t
 }
 
 func (in *Installer) SwitchChannel(ctx context.Context, st *state.State, channel string) error {
-	if st.Answers.Channel == channel && !in.onOtherChannel(st, channel) {
+	return in.SwitchImages(ctx, st, ImageChange{Channel: channel})
+}
+
+type ImageChange struct {
+	Channel  string
+	Registry *string
+	Tag      *string
+}
+
+func (c ImageChange) images() bool { return c.Registry != nil || c.Tag != nil }
+
+func (in *Installer) SwitchImages(ctx context.Context, st *state.State, c ImageChange) error {
+	a := st.Answers.Clone()
+	c.apply(a)
+	same := a.Channel == st.Answers.Channel && a.Images == st.Answers.Images
+	if same && !(c.Channel != "" && in.onOtherChannel(st, c.Channel)) && !(c.images() && in.onOtherImage(st, a)) {
 		return nil
 	}
-	a := st.Answers.Clone()
-	a.Channel = channel
 	a.Finalize()
 	if err := a.Validate(); err != nil {
 		return err
 	}
 	if st.Mode.IsSystemd() {
-		in.channel = channel
+		in.channel = a.Channel
 		return nil
 	}
 	if st.Mode.IsDocker() {
-		if err := composeUnchanged(st, a); err != nil {
+		if err := composeUnchanged(st, a, c.images()); err != nil {
 			return err
 		}
 		out, err := render.Render(render.Input{Answers: a, User: host.CurrentUser()})
@@ -310,11 +323,36 @@ func (in *Installer) SwitchChannel(ctx context.Context, st *state.State, channel
 			st.OwnedFiles[f.Path] = state.Hash([]byte(f.Content))
 		}
 	}
-	in.channelSwitched(st, channel)
+	if c.images() {
+		in.imagesSwitched(st, a)
+		return nil
+	}
+	in.channelSwitched(st, a.Channel)
 	return nil
 }
 
-func composeUnchanged(st *state.State, a *answers.Answers) error {
+func (in *Installer) onOtherImage(st *state.State, a *answers.Answers) bool {
+	if !st.Mode.IsDocker() {
+		return false
+	}
+	_, image := composeService(in.composeImages(st), appName(st))
+	return image != "" && image != a.AppImageRef()
+}
+
+func (in *Installer) imagesSwitched(st *state.State, a *answers.Answers) {
+	st.Answers.Channel = a.Channel
+	st.Answers.Images = a.Images
+	if err := st.Save(); err != nil {
+		in.UI.Warn("could not save tm state: " + err.Error())
+	}
+	if a.Images.Custom() {
+		in.UI.OK("now using " + a.AppImageRef() + ", a custom image and not the public release")
+		return
+	}
+	in.UI.OK("back on the public image " + a.AppImageRef())
+}
+
+func composeUnchanged(st *state.State, a *answers.Answers, images bool) error {
 	file := filepath.Join(st.Dir, "docker-compose.yml")
 	why := ""
 	if st.Adopted {
@@ -332,6 +370,9 @@ func composeUnchanged(st *state.State, a *answers.Answers) error {
 	}
 	if why == "" {
 		return nil
+	}
+	if images {
+		return fmt.Errorf("%s %s, so tm does not rewrite it to switch image: set the %s image to %s by hand, or run tm reconfigure first", file, why, appName(st), a.AppImageRef())
 	}
 	return fmt.Errorf("%s %s, so tm does not rewrite it to switch channel: set the %s image tag to %s by hand, or run tm reconfigure first", file, why, appName(st), a.ImageTag())
 }
@@ -354,6 +395,11 @@ func (in *Installer) channelSwitched(st *state.State, channel string) {
 }
 
 func (in *Installer) Update(ctx context.Context, st *state.State) error {
+	if in.Images.images() {
+		if err := in.SwitchImages(ctx, st, in.Images); err != nil {
+			return err
+		}
+	}
 	return in.UpdateComponents(ctx, st, UpdateOptions{Component: ComponentAll})
 }
 
@@ -644,8 +690,12 @@ func fileExists(p string) bool {
 }
 
 func channelLabel(a *answers.Answers) string {
+	label := "stable"
 	if a.Channel == answers.ChannelBeta {
-		return ui.WarnStyle.Render("beta") + "  " + ui.MutedStyle.Render("tracks the next release")
+		label = ui.WarnStyle.Render("beta") + "  " + ui.MutedStyle.Render("tracks the next release")
 	}
-	return "stable"
+	if a.Images.Custom() {
+		label += "  " + ui.WarnStyle.Render("custom image "+a.AppImageRef()) + "  " + ui.MutedStyle.Render("not the public release")
+	}
+	return label
 }
