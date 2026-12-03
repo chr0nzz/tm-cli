@@ -39,6 +39,11 @@ func newReconfigureCmd() *cobra.Command {
 			if !ui.Interactive() {
 				return errors.New("reconfigure needs a terminal")
 			}
+			lock, err := lockInstall(st)
+			if err != nil {
+				return err
+			}
+			defer lock.Unlock()
 			tty, err := ui.OpenTTY()
 			if err != nil {
 				return err
@@ -90,6 +95,11 @@ func newAddCmd() *cobra.Command {
 			if !ui.Interactive() {
 				return errors.New("add needs a terminal")
 			}
+			lock, err := lockInstall(st)
+			if err != nil {
+				return err
+			}
+			defer lock.Unlock()
 			tty, err := ui.OpenTTY()
 			if err != nil {
 				return err
