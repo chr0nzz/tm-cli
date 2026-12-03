@@ -548,6 +548,66 @@ func containerCanUse(ctx context.Context, get func(context.Context) (tmInspect, 
 	return true, path
 }
 
+func (in *Installer) recordNativeComponents(st *state.State) {
+	a := &st.Answers
+	if st.Traefik == nil {
+		if t, err := detectTraefik(a.Restart.TraefikService); err != nil {
+			in.UI.Info("tm does not update Traefik on this install: " + err.Error())
+		} else {
+			st.Traefik = t
+			in.UI.OK(fmt.Sprintf("Traefik at %s (unit %s) recorded: tm update traefik updates it", t.Binary, t.Unit))
+		}
+	}
+	if st.CrowdSec == nil && a.CrowdSec.Mode == answers.CrowdSecConnect {
+		if c, err := detectCrowdSec(); err == nil && hasCommand("cscli") {
+			st.CrowdSec = c
+			in.UI.OK("CrowdSec (unit " + c.Unit + ", package " + c.Package + ") recorded: tm update crowdsec updates it")
+		}
+	}
+}
+
+func nativeTraefikUnits(st *state.State) []string {
+	var units []string
+	if t := traefikRecord(st); t != nil && t.Unit != "" {
+		units = append(units, t.Unit)
+	}
+	if c := crowdsecRecord(st); c != nil && c.Unit != "" {
+		units = append(units, c.Unit)
+	}
+	return units
+}
+
+func nativeTraefikTarget(st *state.State, target string) (string, bool, error) {
+	if !st.Answers.NativeTraefik() || target == "" {
+		return "", false, nil
+	}
+	word := strings.TrimSuffix(target, ".service")
+	var unit, name string
+	switch word {
+	case ComponentTraefik:
+		name = "Traefik"
+		if t := traefikRecord(st); t != nil {
+			unit = t.Unit
+		}
+	case ComponentCrowdSec:
+		name = "CrowdSec"
+		if c := crowdsecRecord(st); c != nil {
+			unit = c.Unit
+		}
+	default:
+		for _, u := range nativeTraefikUnits(st) {
+			if word == strings.TrimSuffix(u, ".service") {
+				return u, true, nil
+			}
+		}
+		return "", false, nil
+	}
+	if unit == "" {
+		return "", true, fmt.Errorf("tm does not manage %s on this install: run tm update %s --adopt first", name, word)
+	}
+	return unit, true, nil
+}
+
 func (in *Installer) guardNativeRoute(a *answers.Answers, owned map[string]string, out *render.Output, dryRun bool) error {
 	if a.Config.Layout != answers.LayoutDirectory {
 		return nil

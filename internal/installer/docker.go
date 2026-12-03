@@ -47,6 +47,9 @@ func (in *Installer) installDocker(ctx context.Context, a *answers.Answers, out 
 		return err
 	}
 	in.UI.OK("Services started")
+	if a.NativeTraefik() {
+		in.recordNativeComponents(st)
+	}
 	if a.Mode == answers.ModeFull && a.CrowdSec.Mode == answers.CrowdSecInstall && a.CrowdSec.MachineID != "" {
 		in.registerCrowdSecMachine(ctx, a.CrowdSec.MachineID, a.Secrets[answers.SecretCrowdSecMachinePassword])
 	}

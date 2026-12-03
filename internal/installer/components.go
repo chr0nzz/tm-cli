@@ -91,6 +91,17 @@ func traefikPing(st *state.State, t *state.NativeTraefik) string {
 	return "http://127.0.0.1:" + st.Answers.Network.TraefikAPIPort + "/ping"
 }
 
+func nativeComponents(st *state.State) bool {
+	return !st.Mode.IsDocker() || st.Answers.NativeTraefik()
+}
+
+func traefikUnitName(st *state.State) string {
+	if st.Answers.NativeTraefik() {
+		return st.Answers.Restart.TraefikService
+	}
+	return ""
+}
+
 func crowdsecRecord(st *state.State) *state.NativeCrowdSec {
 	if st.CrowdSec != nil {
 		return st.CrowdSec
@@ -102,7 +113,7 @@ func crowdsecRecord(st *state.State) *state.NativeCrowdSec {
 }
 
 func (in *Installer) adoptNative(st *state.State, opts UpdateOptions) error {
-	if st.Mode.IsDocker() {
+	if !nativeComponents(st) {
 		return errors.New("--adopt is for Linux service and agent binary installs: Docker installs update Traefik and CrowdSec through their images")
 	}
 	if opts.only(ComponentApp) {
@@ -111,7 +122,7 @@ func (in *Installer) adoptNative(st *state.State, opts UpdateOptions) error {
 	if opts.wants(ComponentTraefik) {
 		if t := traefikRecord(st); t != nil {
 			in.UI.OK("Traefik at " + t.Binary + " is already managed by tm")
-		} else if t, err := detectTraefik(""); err != nil {
+		} else if t, err := detectTraefik(traefikUnitName(st)); err != nil {
 			if opts.only(ComponentTraefik) {
 				return fmt.Errorf("no native Traefik to adopt: %w", err)
 			}
@@ -154,7 +165,7 @@ func (in *Installer) applyPin(st *state.State, opts UpdateOptions) error {
 	if opts.Component != ComponentTraefik {
 		return errors.New("--pin and --unpin apply to Traefik: run tm update traefik --pin VERSION")
 	}
-	if st.Mode.IsDocker() {
+	if !nativeComponents(st) {
 		return errors.New("a Docker install pins Traefik through the image tag in docker-compose.yml")
 	}
 	t := traefikRecord(st)
@@ -198,7 +209,10 @@ func (in *Installer) UpdateComponents(ctx context.Context, st *state.State, opts
 		return nil
 	}
 	if st.Mode.IsDocker() {
-		return in.updateDockerComponents(ctx, st, opts)
+		if !st.Answers.NativeTraefik() {
+			return in.updateDockerComponents(ctx, st, opts)
+		}
+		return in.updateNativeTraefikComponents(ctx, st, opts)
 	}
 	updated, answered := false, false
 	if opts.wants(ComponentApp) {
@@ -208,12 +222,36 @@ func (in *Installer) UpdateComponents(ctx context.Context, st *state.State, opts
 			return err
 		}
 	}
+	if err := in.updateNativeParts(ctx, st, opts); err != nil {
+		return err
+	}
+	if updated {
+		return in.checkUpdated(ctx, st, answered, "")
+	}
+	if opts.wants(ComponentApp) {
+		in.waitHealthy(ctx, st, 30*time.Second)
+	}
+	return nil
+}
+
+func (in *Installer) updateNativeTraefikComponents(ctx context.Context, st *state.State, opts UpdateOptions) error {
+	if opts.wants(ComponentApp) {
+		app := opts
+		app.Component, app.Hub = ComponentApp, false
+		if err := in.updateDockerComponents(ctx, st, app); err != nil {
+			return err
+		}
+	}
+	return in.updateNativeParts(ctx, st, opts)
+}
+
+func (in *Installer) updateNativeParts(ctx context.Context, st *state.State, opts UpdateOptions) error {
 	if opts.wants(ComponentTraefik) {
 		if t := traefikRecord(st); t != nil {
 			if err := in.UpdateTraefikBinary(ctx, st, t, opts.Major); err != nil {
 				return err
 			}
-		} else if err := in.unmanaged(ComponentTraefik, opts); err != nil {
+		} else if err := in.unmanaged(st, ComponentTraefik, opts); err != nil {
 			return err
 		}
 	}
@@ -226,24 +264,18 @@ func (in *Installer) UpdateComponents(ctx context.Context, st *state.State, opts
 					return err
 				}
 			}
-		} else if err := in.unmanaged(ComponentCrowdSec, opts); err != nil {
+		} else if err := in.unmanaged(st, ComponentCrowdSec, opts); err != nil {
 			return err
 		}
-	}
-	if updated {
-		return in.checkUpdated(ctx, st, answered, "")
-	}
-	if opts.wants(ComponentApp) {
-		in.waitHealthy(ctx, st, 30*time.Second)
 	}
 	return nil
 }
 
-func (in *Installer) unmanaged(component string, opts UpdateOptions) error {
+func (in *Installer) unmanaged(st *state.State, component string, opts UpdateOptions) error {
 	var found string
 	switch component {
 	case ComponentTraefik:
-		if t, err := detectTraefik(""); err == nil {
+		if t, err := detectTraefik(traefikUnitName(st)); err == nil {
 			found = "a native Traefik at " + t.Binary + " (unit " + t.Unit + ")"
 		}
 	case ComponentCrowdSec:
@@ -708,7 +740,9 @@ func (in *Installer) ComponentReports(ctx context.Context, st *state.State, allo
 			}
 			out = append(out, r)
 		}
-		return out
+		if !st.Answers.NativeTraefik() {
+			return out
+		}
 	}
 	if t := traefikRecord(st); t != nil {
 		r := ComponentReport{Name: "Traefik", Source: t.Binary + " (unit " + t.Unit + ")"}
@@ -733,7 +767,7 @@ func (in *Installer) ComponentReports(ctx context.Context, st *state.State, allo
 			r.Note = strings.Join(notes, ", ")
 		}
 		out = append(out, r)
-	} else if t, err := detectTraefik(""); err == nil {
+	} else if t, err := detectTraefik(traefikUnitName(st)); err == nil {
 		out = append(out, ComponentReport{Name: "Traefik", Source: t.Binary + " (unit " + t.Unit + ")", Installed: traefikVersionOf(ctx, t.Binary), Note: "not managed by tm, tm update traefik --adopt"})
 	}
 	if c := crowdsecRecord(st); c != nil {
