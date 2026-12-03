@@ -58,6 +58,19 @@ func TestNativeTraefikRefusesBadInput(t *testing.T) {
 		{"dotted signal file", func(a *Answers) { a.Restart.SignalFile = "/var/lib/../restart.sig" }, "restart.signal_file"},
 		{"api port clash", func(a *Answers) { a.Access.Port = "8080" }, "Traefik API port"},
 		{"crowdsec container", func(a *Answers) { a.CrowdSec.Mode = CrowdSecInstall }, "crowdsec.mode install"},
+		{"specifier in signal file", func(a *Answers) { a.Restart.SignalFile = "/srv/sig%h/restart.sig" }, "restart.signal_file"},
+		{"specifier in config.dir", func(a *Answers) { a.Config.Dir = "/srv/dyn%i" }, "config.dir"},
+		{"specifier in static config", func(a *Answers) { a.Mounts.StaticConfigPath = "/etc/traefik/%n.yml" }, "mounts.static_config_path"},
+		{"signed port", func(a *Answers) { a.Access.Port = "+5955" }, "access.port"},
+		{"leading zero port", func(a *Answers) { a.Access.Port = "05955" }, "access.port"},
+		{"zero port", func(a *Answers) { a.Access.Port = "0" }, "access.port"},
+		{"port too high", func(a *Answers) { a.Access.Port = "65536" }, "access.port"},
+		{"port with space", func(a *Answers) { a.Access.Port = "5955 " }, "access.port"},
+		{"timer unit", func(a *Answers) { a.Restart.TraefikService = "traefik.timer" }, "restart.traefik_service"},
+		{"template unit", func(a *Answers) { a.Restart.TraefikService = "traefik@main.service" }, "restart.traefik_service"},
+		{"specifier in service", func(a *Answers) { a.Restart.TraefikService = "traefik%i" }, "restart.traefik_service"},
+		{"dotted service", func(a *Answers) { a.Restart.TraefikService = "traefik.service.d" }, "restart.traefik_service"},
+		{"dash service", func(a *Answers) { a.Restart.TraefikService = "-traefik" }, "restart.traefik_service"},
 	}
 	for _, c := range cases {
 		a := nativeTraefik()
@@ -102,5 +115,19 @@ func TestDockerTraefikKeepsItsDefaults(t *testing.T) {
 	}
 	if err := a.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNativeTraefikAcceptsServiceAndPortForms(t *testing.T) {
+	for _, svc := range []string{"traefik", "traefik.service", "traefik-v3", "my_traefik.service"} {
+		for _, p := range []string{"1", "5955", "65535"} {
+			a := nativeTraefik()
+			a.Finalize()
+			a.Restart.TraefikService = svc
+			a.Access.Port = p
+			if err := a.Validate(); err != nil {
+				t.Errorf("%s %s: %v", svc, p, err)
+			}
+		}
 	}
 }

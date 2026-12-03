@@ -21,11 +21,12 @@ import (
 )
 
 type pathInfo struct {
-	UID  uint32
-	GID  uint32
-	Perm fs.FileMode
-	Dir  bool
-	Link bool
+	UID     uint32
+	GID     uint32
+	Perm    fs.FileMode
+	Dir     bool
+	Link    bool
+	Regular bool
 }
 
 var (
@@ -34,6 +35,7 @@ var (
 		return runCmd(host.Privileged(ctx, "chown", "-h", "--", host.ID(acct.UID)+":"+host.ID(acct.GID), path))
 	}
 	lookupNativeUser = func() (host.Account, error) { return host.LookupAccount(nativeUser) }
+	primaryIP        = host.PrimaryIP
 )
 
 const dryRunContainerUser = "traefik-manager-uid:traefik-manager-gid"
@@ -45,7 +47,7 @@ func hostStat(path string) (pathInfo, error) {
 		if !ok {
 			return pathInfo{}, fmt.Errorf("cannot read the owner of %s", path)
 		}
-		return pathInfo{UID: st.Uid, GID: st.Gid, Perm: fi.Mode().Perm(), Dir: fi.IsDir(), Link: fi.Mode()&os.ModeSymlink != 0}, nil
+		return pathInfo{UID: st.Uid, GID: st.Gid, Perm: fi.Mode().Perm(), Dir: fi.IsDir(), Link: fi.Mode()&os.ModeSymlink != 0, Regular: fi.Mode().IsRegular()}, nil
 	}
 	if !errors.Is(err, fs.ErrPermission) || host.IsRoot() {
 		return pathInfo{}, err
@@ -71,7 +73,7 @@ func parseStat(out string) (pathInfo, error) {
 	if err1 != nil || err2 != nil || err3 != nil {
 		return pathInfo{}, fmt.Errorf("unexpected stat output %q", out)
 	}
-	return pathInfo{UID: uint32(uid), GID: uint32(gid), Perm: fs.FileMode(perm) & fs.ModePerm, Dir: f[3] == "directory", Link: f[3] == "symbolic link"}, nil
+	return pathInfo{UID: uint32(uid), GID: uint32(gid), Perm: fs.FileMode(perm) & fs.ModePerm, Dir: f[3] == "directory", Link: f[3] == "symbolic link", Regular: f[3] == "regular file" || f[3] == "regular empty file"}, nil
 }
 
 func allows(info pathInfo, uid, gid uint32, bits fs.FileMode) bool {
@@ -84,8 +86,12 @@ func allows(info pathInfo, uid, gid uint32, bits fs.FileMode) bool {
 	return info.Perm&bits == bits
 }
 
+func writableByOthers(info pathInfo) bool {
+	return info.Dir && !info.Link && info.Perm&0o002 != 0
+}
+
 func writableDir(info pathInfo, uid, gid uint32) bool {
-	return info.Dir && !info.Link && allows(info, uid, gid, 0o3)
+	return info.Dir && !info.Link && !writableByOthers(info) && allows(info, uid, gid, 0o3)
 }
 
 func containerIDs(user string) (uint32, uint32, bool) {
@@ -115,6 +121,9 @@ func (in *Installer) nativeTraefikInput(ctx context.Context, a *answers.Answers,
 	acct, err := lookupNativeUser()
 	if err != nil {
 		if dryRun {
+			if err := in.checkNativeFiles(a, true); err != nil {
+				return "", routing, err
+			}
 			in.UI.Warn("the " + nativeUser + " user does not exist here yet: the install creates it, the dry run shows " + dryRunContainerUser)
 			return dryRunContainerUser, routing, nil
 		}
@@ -122,6 +131,11 @@ func (in *Installer) nativeTraefikInput(ctx context.Context, a *answers.Answers,
 			return "", routing, err
 		}
 		if acct, err = lookupNativeUser(); err != nil {
+			return "", routing, err
+		}
+	}
+	if dryRun {
+		if err := in.checkNativeFiles(a, true); err != nil {
 			return "", routing, err
 		}
 	}
@@ -146,6 +160,9 @@ func readRouting(a *answers.Answers) render.Routing {
 func (in *Installer) prepareNativeTraefik(ctx context.Context, a *answers.Answers) ([]string, error) {
 	acct, err := lookupNativeUser()
 	if err != nil {
+		return nil, err
+	}
+	if err := in.checkNativeFiles(a, false); err != nil {
 		return nil, err
 	}
 	var missing, created []string
@@ -190,10 +207,51 @@ func ownedOrMissing(dir string, acct host.Account) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if writableByOthers(info) {
+		return false, fmt.Errorf("%s already exists and every user on this host can write to it, and tm does not mount such a directory into the Traefik Manager container: remove write access for others (sudo chmod o-w %s), then run tm again", dir, dir)
+	}
 	if !writableDir(info, acct.UID, acct.GID) {
 		return false, fmt.Errorf("%s already exists and the %s user (uid %d) cannot write to it, and tm does not change the owner of a directory it did not create: give it to %s (sudo chown -hR %s:%s %s) or make it writable for its group, then run tm again", dir, nativeUser, acct.UID, nativeUser, nativeUser, nativeUser, dir)
 	}
 	return true, nil
+}
+
+func (in *Installer) checkNativeFiles(a *answers.Answers, dryRun bool) error {
+	files := []struct {
+		on    bool
+		field string
+		path  string
+	}{
+		{a.Mounts.StaticConfig, "mounts.static_config_path", a.Mounts.StaticConfigPath},
+		{a.Mounts.Certs, "mounts.acme_path", a.Mounts.AcmePath},
+		{a.Mounts.AccessLogs, "mounts.access_log_path", a.Mounts.AccessLogPath},
+	}
+	for _, f := range files {
+		if !f.on {
+			continue
+		}
+		info, err := statPath(f.path)
+		problem := ""
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			problem = "does not exist"
+		case err != nil:
+			problem = "cannot be checked (" + err.Error() + ")"
+		case info.Link:
+			problem = "is a symbolic link"
+		case !info.Regular:
+			problem = "is not a regular file"
+		}
+		if problem == "" {
+			continue
+		}
+		msg := fmt.Sprintf("%s %s %s: tm mounts only an existing regular file there, set %s to the file Traefik uses, then run tm again", f.field, f.path, problem, f.field)
+		if !dryRun {
+			return errors.New(msg)
+		}
+		in.UI.Warn(msg + " (the install refuses this)")
+	}
+	return nil
 }
 
 func (in *Installer) warnNativeFiles(a *answers.Answers, acct host.Account) {
@@ -329,7 +387,7 @@ func nativeTraefikChecks(a *answers.Answers) []Check {
 			if got := c.env("GUNICORN_BIND"); got != bind {
 				return false, "GUNICORN_BIND is " + strconv.Quote(got)
 			}
-			if ip := host.PrimaryIP(); ip != "" && ip != "127.0.0.1" && dialable(net.JoinHostPort(ip, a.Access.Port)) {
+			if ip := primaryIP(); ip != "" && ip != "127.0.0.1" && dialable(net.JoinHostPort(ip, a.Access.Port)) {
 				return false, "port " + a.Access.Port + " answers on " + ip
 			}
 			return true, bind
@@ -380,6 +438,9 @@ func containerCanWrite(ctx context.Context, get func(context.Context) (tmInspect
 	info, err := statPath(dir)
 	if err != nil {
 		return false, err.Error()
+	}
+	if writableByOthers(info) {
+		return false, dir + " is writable by every user on this host"
 	}
 	if !writableDir(info, uid, gid) {
 		return false, fmt.Sprintf("%s is not writable by %d:%d", dir, uid, gid)
