@@ -55,17 +55,7 @@ fetch() {
     https://*) ;;
     *) die "refusing to download over plain HTTP: $1" ;;
   esac
-  if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --proto '=https' --proto-redir '=https' --max-filesize 536870912 "$1" -o "$2"
-  elif command -v wget >/dev/null 2>&1; then
-    if wget --help 2>&1 | grep -q -- '--https-only'; then
-      wget -q --https-only "$1" -O "$2"
-    else
-      die "this wget cannot refuse plain HTTP redirects: install curl and run this again"
-    fi
-  else
-    die "curl or wget is required"
-  fi
+  curl -fsSL --proto '=https' --proto-redir '=https' --max-filesize 536870912 "$1" -o "$2"
 }
 
 verify_checksum() {
@@ -118,6 +108,7 @@ main() {
     exit 0
   fi
   print_header
+  command -v curl >/dev/null 2>&1 || die "curl is required to download tm over HTTPS: install curl and run this again"
   tmp="$(mktemp -d 2>/dev/null || mktemp -d -t tm)" || die "could not create a temp directory"
   note "downloading tm (${version}, ${arch})"
   fetch "$url" "${tmp}/${asset}" || die "download failed: ${url}"

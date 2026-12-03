@@ -25,7 +25,7 @@ chmod +x setup.sh
 The bootstrap is a short POSIX sh script that:
 
 - Checks the OS is Linux and maps the architecture (amd64, arm64, armv7)
-- Downloads `tm-linux-<arch>` and `SHA256SUMS` from the GitHub release, over HTTPS only (curl, or a wget that has `--https-only`)
+- Downloads `tm-linux-<arch>` and `SHA256SUMS` from the GitHub release, with curl over HTTPS only, also after redirects (wget is not used: install curl first)
 - Verifies the checksum
 - Installs `tm` to `/usr/local/bin` (sudo if needed, `~/.local/bin` without sudo)
 - Runs `tm install`, passing through any arguments
