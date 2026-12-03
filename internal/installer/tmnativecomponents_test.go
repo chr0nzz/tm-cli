@@ -236,7 +236,7 @@ func fakeNativeTraefikBins(t *testing.T) string {
 	for name, body := range map[string]string{
 		"sudo":      "#!/bin/sh\n[ \"$1\" = -n ] && shift\nexec \"$@\"\n",
 		"systemctl": "#!/bin/sh\necho \"systemctl $*\" >> " + log + "\n[ \"$1\" = is-active ] && echo active\nexit 0\n",
-		"docker":    "#!/bin/sh\necho \"docker $*\" >> " + log + "\nexit 0\n",
+		"docker":    "#!/bin/sh\ncase \"$*\" in *\"config --services\"*) printf 'traefik-manager\\ntraefik\\n'; exit 0;; esac\necho \"docker $*\" >> " + log + "\nexit 0\n",
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
