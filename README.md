@@ -188,6 +188,8 @@ A Linux service update builds as the user that owns the install directory and ru
 | Directory tm gives to the service user | Does not exist yet, or already belongs to that user. No symbolic links in the path, parent directories owned by root and not writable by others |
 | Existing install directory | Empty, or a checkout of the Traefik Manager repository |
 
+Every `docker compose` call also reads the first of `compose.override.yml`, `compose.override.yaml`, `docker-compose.override.yml` or `docker-compose.override.yaml` in the install directory, like a plain `docker compose up -d` does. The file must be a regular file owned by root, you or the owner of `docker-compose.yml`, and not writable by other users, or tm stops.
+
 A CrowdSec update upgrades only the `crowdsec` package (apt, dnf, yum, zypper), restarts it when the version changed and waits for `cscli lapi status`. On Arch, run `pacman -Syu` instead. A Docker image pinned to a tag in `docker-compose.yml` is pulled at that tag, and `tm update` says so.
 
 ---
