@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -67,6 +68,9 @@ func (in *Installer) Status(ctx context.Context, st *state.State) error {
 	}
 	u.KV("Channel", channelLabel(&st.Answers))
 	u.KV("State file", ui.MutedStyle.Render(st.Path))
+	if st.BuildPending && st.Mode.IsSystemd() {
+		u.KV("Build", ui.WarnStyle.Render("unfinished")+"  "+ui.MutedStyle.Render("the last update stopped before its build finished, tm update builds and restarts it"))
+	}
 	in.PrintComponents(ctx, st, false)
 	u.Heading("Services")
 	running := true
@@ -113,7 +117,6 @@ func (in *Installer) Services(ctx context.Context, st *state.State) []ServiceSta
 	var out []ServiceStatus
 	switch st.Mode {
 	case answers.ModeFullNative:
-		out = append(out, ServiceStatus{Name: traefikUnit + ".service", Status: unitStatus(ctx, traefikUnit)})
 		out = append(out, ServiceStatus{Name: nativeUnit + ".service", Status: unitStatus(ctx, nativeUnit)})
 		if a.UsesRestart() {
 			out = append(out, ServiceStatus{Name: restartPathUnit, Status: unitStatus(ctx, restartPathUnit)})
@@ -131,10 +134,38 @@ func (in *Installer) Services(ctx context.Context, st *state.State) []ServiceSta
 			out = append(out, ServiceStatus{Name: name, Status: status, Image: image})
 		}
 	}
-	if st.Mode.IsSystemd() && a.CrowdSec.Mode == answers.CrowdSecInstall {
-		out = append(out, ServiceStatus{Name: crowdsecUnit + ".service", Status: unitStatus(ctx, crowdsecUnit)})
+	if st.Mode.IsSystemd() {
+		var units []string
+		if u := managedTraefikUnit(st); u != "" {
+			units = append(units, u)
+		}
+		if u := managedCrowdSecUnit(st); u != "" {
+			units = append(units, u)
+		}
+		var extra []ServiceStatus
+		for _, u := range units {
+			extra = append(extra, ServiceStatus{Name: u + ".service", Status: unitStatus(ctx, u)})
+		}
+		out = append(extra, out...)
 	}
 	return out
+}
+
+func managedTraefikUnit(st *state.State) string {
+	if st.Traefik != nil && st.Traefik.Unit != "" {
+		return st.Traefik.Unit
+	}
+	if st.Mode == answers.ModeFullNative {
+		return traefikUnit
+	}
+	return ""
+}
+
+func managedCrowdSecUnit(st *state.State) string {
+	if c := crowdsecRecord(st); c != nil && c.Unit != "" {
+		return c.Unit
+	}
+	return ""
 }
 
 func unitStatus(ctx context.Context, unit string) string {
@@ -433,7 +464,7 @@ func (in *Installer) Logs(ctx context.Context, st *state.State, service string, 
 	}
 }
 
-func (in *Installer) Control(ctx context.Context, st *state.State, action, service string) error {
+func (in *Installer) Control(ctx context.Context, st *state.State, action, target string) error {
 	if err := in.prepare(st); err != nil {
 		return err
 	}
@@ -446,17 +477,44 @@ func (in *Installer) Control(ctx context.Context, st *state.State, action, servi
 		if st.Mode == answers.ModeFullNative {
 			units = []string{traefikUnit, nativeUnit}
 		}
-		if service != "" {
-			units = []string{service}
+		if action == "restart" {
+			units = []string{units[len(units)-1]}
+			if u := managedTraefikUnit(st); u != "" {
+				units = append(units, u)
+			}
+			if u := managedCrowdSecUnit(st); u != "" {
+				units = append(units, u)
+			}
 		}
+		if target != "" {
+			unit, err := systemdTarget(st, action, target)
+			if err != nil {
+				return err
+			}
+			units = []string{unit}
+		}
+		var errs []error
 		for _, unit := range units {
 			if err := host.Systemctl(ctx, action, unit); err != nil {
-				return err
+				if action != "restart" {
+					return err
+				}
+				in.UI.Warn("could not restart " + unit + ": " + err.Error())
+				errs = append(errs, fmt.Errorf("%s: %w", unit, err))
+				continue
 			}
 			in.UI.OK(unit + " " + pastTense(action))
 		}
-		return nil
+		return errors.Join(errs...)
 	default:
+		service := ""
+		if target != "" {
+			s, err := in.dockerTarget(ctx, st, action, target)
+			if err != nil {
+				return err
+			}
+			service = s
+		}
 		args := []string{action}
 		if service != "" {
 			args = append(args, service)
@@ -470,13 +528,136 @@ func (in *Installer) Control(ctx context.Context, st *state.State, action, servi
 		if err := in.compose(ctx, st.Dir, args...); err != nil {
 			return err
 		}
-		target := "services"
+		done := "services"
 		if service != "" {
-			target = service
+			done = service
 		}
-		in.UI.OK(target + " " + pastTense(action))
+		in.UI.OK(done + " " + pastTense(action))
 		return nil
 	}
+}
+
+func appTargetWord(st *state.State) string {
+	if st.Mode.IsAgent() {
+		return "tma"
+	}
+	return "tm"
+}
+
+func wrongAppTarget(st *state.State, action, target string) error {
+	if st.Mode.IsAgent() {
+		return fmt.Errorf("%s is Traefik Manager, this is an agent install: run tm %s tma", target, action)
+	}
+	return fmt.Errorf("%s is the agent, this is a Traefik Manager install: run tm %s tm", target, action)
+}
+
+func notManaged(action, target string) error {
+	name := map[string]string{"traefik": "Traefik", "crowdsec": "CrowdSec"}[target]
+	return fmt.Errorf("tm does not manage %s on this install: tm %s %s is not available", name, action, target)
+}
+
+func unknownTarget(action, target string, valid []string) error {
+	return fmt.Errorf("unknown target %q: run tm %s with no target, or one of: %s", target, action, strings.Join(valid, ", "))
+}
+
+func systemdTarget(st *state.State, action, target string) (string, error) {
+	word := strings.TrimSuffix(target, ".service")
+	app := nativeUnit
+	if st.Mode == answers.ModeAgentBinary {
+		app = agentUnit
+	}
+	traefik := managedTraefikUnit(st)
+	crowdsec := managedCrowdSecUnit(st)
+	switch word {
+	case "app":
+		return app, nil
+	case "tm", "traefik-manager":
+		if st.Mode.IsAgent() {
+			return "", wrongAppTarget(st, action, target)
+		}
+		return app, nil
+	case "tma", "traefik-manager-agent":
+		if !st.Mode.IsAgent() {
+			return "", wrongAppTarget(st, action, target)
+		}
+		return app, nil
+	case "traefik":
+		if traefik == "" {
+			return "", notManaged(action, word)
+		}
+		return traefik, nil
+	case "crowdsec":
+		if crowdsec == "" {
+			return "", notManaged(action, word)
+		}
+		return crowdsec, nil
+	}
+	valid := []string{appTargetWord(st)}
+	if traefik != "" {
+		valid = append(valid, "traefik")
+		if word == traefik {
+			return traefik, nil
+		}
+	}
+	if crowdsec != "" {
+		valid = append(valid, "crowdsec")
+		if word == crowdsec {
+			return crowdsec, nil
+		}
+	}
+	return "", unknownTarget(action, target, valid)
+}
+
+func (in *Installer) dockerTarget(ctx context.Context, st *state.State, action, target string) (string, error) {
+	names := serviceNames(&st.Answers)
+	app := "traefik-manager"
+	if st.Mode.IsAgent() {
+		app = "traefik-manager-agent"
+	}
+	switch target {
+	case "app":
+		return app, nil
+	case "tm":
+		if st.Mode.IsAgent() {
+			return "", wrongAppTarget(st, action, target)
+		}
+		return app, nil
+	case "tma":
+		if !st.Mode.IsAgent() {
+			return "", wrongAppTarget(st, action, target)
+		}
+		return app, nil
+	}
+	for _, n := range names {
+		if n == target {
+			return target, nil
+		}
+	}
+	out, err := in.composeOutput(ctx, st.Dir, "config", "--services")
+	if err != nil {
+		return "", fmt.Errorf("list the compose services to check %q: %w", target, err)
+	}
+	services := strings.Fields(out)
+	for _, n := range services {
+		if n == target {
+			return target, nil
+		}
+	}
+	if target == "traefik" || target == "crowdsec" {
+		return "", notManaged(action, target)
+	}
+	valid := []string{appTargetWord(st)}
+	for _, n := range names {
+		if n == "traefik" || n == "crowdsec" {
+			valid = append(valid, n)
+		}
+	}
+	for _, n := range services {
+		if n != "traefik" && n != "crowdsec" {
+			valid = append(valid, n)
+		}
+	}
+	return "", unknownTarget(action, target, valid)
 }
 
 func pastTense(action string) string {

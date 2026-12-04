@@ -98,6 +98,13 @@ package. A Traefik or CrowdSec that tm did not install is brought under tm with 
 			if err != nil {
 				return err
 			}
+			if !opts.Check || opts.Adopt || opts.Pin != "" || opts.Unpin {
+				lock, err := lockInstall(st)
+				if err != nil {
+					return err
+				}
+				defer lock.Unlock()
+			}
 			inst := newInstaller(u, false)
 			inst.Force = force
 			if images.Registry != nil || images.Tag != nil {
@@ -113,6 +120,13 @@ package. A Traefik or CrowdSec that tm did not install is brought under tm with 
 				}
 			}
 			updateErr := updateComponents(inst, ctx, st, opts)
+			if errors.Is(updateErr, context.Canceled) {
+				if err := st.Save(); err != nil {
+					u.Warn("could not save tm state: " + err.Error())
+				}
+				u.Warn(updateErr.Error())
+				return handleAbort(updateErr)
+			}
 			if err := updateErr; err != nil && !errors.Is(err, installer.ErrAppDown) {
 				if opts.Adopt || opts.Pin != "" || opts.Unpin {
 					if serr := st.Save(); serr != nil {
@@ -134,7 +148,7 @@ package. A Traefik or CrowdSec that tm did not install is brought under tm with 
 		},
 	}
 	cmd.Flags().StringVar(&channel, "channel", "", "switch release channel: stable or beta")
-	cmd.Flags().BoolVar(&force, "force", false, "reinstall dependencies and rebuild assets even when nothing changed")
+	cmd.Flags().BoolVar(&force, "force", false, "reinstall dependencies and rebuild assets even when nothing changed, or install the latest agent release even when it is not newer")
 	cmd.Flags().BoolVar(&opts.Check, "check", false, "show installed and latest versions, change nothing")
 	cmd.Flags().BoolVar(&opts.Major, "major", false, "allow Traefik to move to a new major version")
 	cmd.Flags().StringVar(&opts.Pin, "pin", "", "keep Traefik on this version or line (v3, v3.8 or v3.8.1)")
@@ -188,7 +202,7 @@ func newLogsCmd() *cobra.Command {
 
 func newControlCmd(action, short string) *cobra.Command {
 	return &cobra.Command{
-		Use:   action + " [service]",
+		Use:   action + " [tm|tma|traefik|crowdsec|service]",
 		Short: short,
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -199,11 +213,11 @@ func newControlCmd(action, short string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			service := ""
+			target := ""
 			if len(args) == 1 {
-				service = args[0]
+				target = args[0]
 			}
-			return newInstaller(u, false).Control(ctx, st, action, service)
+			return newInstaller(u, false).Control(ctx, st, action, target)
 		},
 	}
 }
@@ -315,6 +329,11 @@ func newUninstallCmd() *cobra.Command {
 				}
 				return err
 			}
+			lock, err := lockInstall(st)
+			if err != nil {
+				return err
+			}
+			defer lock.Unlock()
 			where := installLocation(st)
 			what := "services and tm-owned files"
 			if purge {

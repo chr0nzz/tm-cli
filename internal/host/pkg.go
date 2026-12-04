@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -118,4 +119,97 @@ func ParseCandidateVersion(pm, pkg, out string) (installed, candidate string) {
 		}
 	}
 	return installed, candidate
+}
+
+func CompareDebVersions(a, b string) int {
+	ae, au, ar := splitDebVersion(a)
+	be, bu, br := splitDebVersion(b)
+	if ae != be {
+		if ae < be {
+			return -1
+		}
+		return 1
+	}
+	if c := debCompare(au, bu); c != 0 {
+		return c
+	}
+	return debCompare(ar, br)
+}
+
+func splitDebVersion(v string) (int, string, string) {
+	v = strings.TrimSpace(v)
+	epoch := 0
+	if i := strings.Index(v, ":"); i > 0 {
+		if n, err := strconv.Atoi(v[:i]); err == nil {
+			epoch = n
+			v = v[i+1:]
+		}
+	}
+	rev := ""
+	if i := strings.LastIndex(v, "-"); i >= 0 {
+		v, rev = v[:i], v[i+1:]
+	}
+	return epoch, v, rev
+}
+
+func debOrder(s string, i int) int {
+	if i >= len(s) {
+		return 0
+	}
+	c := s[i]
+	switch {
+	case c >= '0' && c <= '9':
+		return 0
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+		return int(c)
+	case c == '~':
+		return -1
+	}
+	return int(c) + 256
+}
+
+func isDigit(s string, i int) bool { return i < len(s) && s[i] >= '0' && s[i] <= '9' }
+
+func debCompare(a, b string) int {
+	i, j := 0, 0
+	for i < len(a) || j < len(b) {
+		for i < len(a) && !isDigit(a, i) || j < len(b) && !isDigit(b, j) {
+			ac, bc := debOrder(a, i), debOrder(b, j)
+			if ac != bc {
+				if ac < bc {
+					return -1
+				}
+				return 1
+			}
+			i++
+			j++
+		}
+		for i < len(a) && a[i] == '0' {
+			i++
+		}
+		for j < len(b) && b[j] == '0' {
+			j++
+		}
+		first := 0
+		for isDigit(a, i) && isDigit(b, j) {
+			if first == 0 {
+				first = int(a[i]) - int(b[j])
+			}
+			i++
+			j++
+		}
+		if isDigit(a, i) {
+			return 1
+		}
+		if isDigit(b, j) {
+			return -1
+		}
+		if first != 0 {
+			if first < 0 {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
 }
