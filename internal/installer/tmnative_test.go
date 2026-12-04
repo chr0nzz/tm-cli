@@ -743,3 +743,28 @@ func TestAMissingTrackedFileIsWrittenWithoutAsking(t *testing.T) {
 		t.Fatal("an unchanged file needs no question")
 	}
 }
+
+func TestReconfigureSaysAMissingTrackedFileIsWrittenAgain(t *testing.T) {
+	dir := t.TempDir()
+	kept := filepath.Join(dir, "kept.yml")
+	if err := os.WriteFile(kept, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	in := &Installer{UI: ui.NewPlain(&buf)}
+	a := answers.Defaults(answers.ModeTMDocker)
+	files := []render.File{{Path: "traefik-manager.yml"}, {Path: "same.yml"}}
+	overwrite, err := in.confirmOverwrites(a, dir, files, map[string]bool{"traefik-manager.yml": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(overwrite) != 0 {
+		t.Fatalf("nothing should be asked: %v", overwrite)
+	}
+	if !strings.Contains(buf.String(), "traefik-manager.yml was missing, tm writes it again") {
+		t.Fatalf("expected the missing file line, got %q", buf.String())
+	}
+	if strings.Contains(buf.String(), "same.yml") {
+		t.Fatalf("an unchanged file needs no line: %q", buf.String())
+	}
+}

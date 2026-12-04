@@ -3,8 +3,10 @@ package state
 import (
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"gopkg.in/yaml.v3"
 
@@ -34,6 +36,38 @@ func (t *NativeTraefik) Check() error {
 		return fmt.Errorf("native_traefik.binary %q must be an absolute path to a file named traefik", t.Binary)
 	}
 	return nil
+}
+
+var (
+	lstat    = os.Lstat
+	readlink = os.Readlink
+)
+
+var mergedUsrDirs = map[string]string{"/bin": "/usr/bin", "/sbin": "/usr/sbin"}
+
+func MergedUsrPath(bin string) string {
+	dir := filepath.Dir(bin)
+	usr, ok := mergedUsrDirs[dir]
+	if !ok {
+		return bin
+	}
+	fi, err := lstat(dir)
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		return bin
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid != 0 {
+		return bin
+	}
+	target, err := readlink(dir)
+	if err != nil {
+		return bin
+	}
+	target = strings.TrimSuffix(target, "/")
+	if target != strings.TrimPrefix(usr, "/") && target != usr {
+		return bin
+	}
+	return filepath.Join(usr, filepath.Base(bin))
 }
 
 func (c *NativeCrowdSec) Check() error {
@@ -92,7 +126,7 @@ func DetectNativeTraefik(unitName string) (*NativeTraefik, error) {
 	if !filepath.IsAbs(bin) {
 		return nil, fmt.Errorf("%s starts %q, tm needs an absolute path to the Traefik binary", unitPath, bin)
 	}
-	bin = filepath.Clean(bin)
+	bin = MergedUsrPath(filepath.Clean(bin))
 	if !exists(bin) {
 		return nil, fmt.Errorf("%s starts %s, which does not exist", unitPath, bin)
 	}

@@ -194,3 +194,11 @@ func Newer(candidate, current string) (newer bool, known bool) {
 	}
 	return CompareVersions(cand, cur) > 0, true
 }
+
+func PinLabel(s string) (string, bool) {
+	v, ok := ParseVersion(s)
+	if !ok || !v.Stable() {
+		return "", false
+	}
+	return v.Label(), true
+}
