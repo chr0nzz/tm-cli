@@ -39,6 +39,7 @@ var (
 
 	traefikReadyTimeout  = 30 * time.Second
 	traefikSettle        = 5 * time.Second
+	traefikRollbackLimit = 2 * time.Minute
 	crowdsecReadyTimeout = 60 * time.Second
 	statusLookupTimeout  = 8 * time.Second
 )
@@ -448,8 +449,11 @@ func (in *Installer) traefikHealthy(ctx context.Context, st *state.State, t *sta
 			if probe(ctx, url, "").OK {
 				return nil
 			}
-			if time.Now().After(deadline) || !sleep(ctx, time.Second) {
+			if time.Now().After(deadline) {
 				return fmt.Errorf("%s did not answer within %s", url, traefikReadyTimeout)
+			}
+			if !sleep(ctx, time.Second) {
+				return ctx.Err()
 			}
 		}
 	}
@@ -468,7 +472,13 @@ func (in *Installer) rollbackTraefik(ctx context.Context, st *state.State, t *st
 	if !hadPrevious {
 		return fmt.Errorf("traefik %s is not healthy and no previous binary was kept to roll back to: %w", target, cause)
 	}
-	in.UI.Warn("Traefik " + target + " is not healthy, restoring the previous binary")
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), traefikRollbackLimit)
+	defer cancel()
+	if errors.Is(cause, context.Canceled) {
+		in.UI.Warn("Traefik update to " + target + " was interrupted, restoring the previous binary")
+	} else {
+		in.UI.Warn("Traefik " + target + " is not healthy, restoring the previous binary")
+	}
 	restore := [][]string{{"cp", "-a", prev, next}}
 	if caps != "" {
 		restore = append(restore, []string{"setcap", caps, next})
@@ -487,6 +497,9 @@ func (in *Installer) rollbackTraefik(ctx context.Context, st *state.State, t *st
 		return fmt.Errorf("traefik %s is not healthy and the restored binary is not healthy either (%v), check tm logs %s: %w", target, err, t.Unit, cause)
 	}
 	in.UI.OK("Previous Traefik binary restored and healthy")
+	if errors.Is(cause, context.Canceled) {
+		return fmt.Errorf("traefik %s update was interrupted, so the previous binary was restored and is running again: %w", target, cause)
+	}
 	return fmt.Errorf("traefik %s failed its health check, so the previous binary was restored and is running again: %w", target, cause)
 }
 
