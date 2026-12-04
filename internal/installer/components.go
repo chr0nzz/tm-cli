@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -39,8 +40,10 @@ var (
 
 	traefikReadyTimeout  = 30 * time.Second
 	traefikSettle        = 5 * time.Second
+	traefikRollbackLimit = 2 * time.Minute
 	crowdsecReadyTimeout = 60 * time.Second
 	statusLookupTimeout  = 8 * time.Second
+	dockerLookupTimeout  = 30 * time.Second
 )
 
 type UpdateOptions struct {
@@ -469,8 +472,11 @@ func (in *Installer) traefikHealthy(ctx context.Context, st *state.State, t *sta
 			if probe(ctx, url, "").OK {
 				return nil
 			}
-			if time.Now().After(deadline) || !sleep(ctx, time.Second) {
+			if time.Now().After(deadline) {
 				return fmt.Errorf("%s did not answer within %s", url, traefikReadyTimeout)
+			}
+			if !sleep(ctx, time.Second) {
+				return ctx.Err()
 			}
 		}
 	}
@@ -489,7 +495,13 @@ func (in *Installer) rollbackTraefik(ctx context.Context, st *state.State, t *st
 	if !hadPrevious {
 		return fmt.Errorf("traefik %s is not healthy and no previous binary was kept to roll back to: %w", target, cause)
 	}
-	in.UI.Warn("Traefik " + target + " is not healthy, restoring the previous binary")
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), traefikRollbackLimit)
+	defer cancel()
+	if errors.Is(cause, context.Canceled) {
+		in.UI.Warn("Traefik update to " + target + " was interrupted, restoring the previous binary")
+	} else {
+		in.UI.Warn("Traefik " + target + " is not healthy, restoring the previous binary")
+	}
 	restore := [][]string{{"cp", "-a", prev, next}}
 	if caps != "" {
 		restore = append(restore, []string{"setcap", caps, next})
@@ -508,6 +520,9 @@ func (in *Installer) rollbackTraefik(ctx context.Context, st *state.State, t *st
 		return fmt.Errorf("traefik %s is not healthy and the restored binary is not healthy either (%v), check tm logs %s: %w", target, err, t.Unit, cause)
 	}
 	in.UI.OK("Previous Traefik binary restored and healthy")
+	if errors.Is(cause, context.Canceled) {
+		return fmt.Errorf("traefik %s update was interrupted, so the previous binary was restored and is running again: %w", target, cause)
+	}
 	return fmt.Errorf("traefik %s failed its health check, so the previous binary was restored and is running again: %w", target, cause)
 }
 
@@ -637,6 +652,7 @@ func pinnedTag(image string) string {
 func (in *Installer) updateDockerComponents(ctx context.Context, st *state.State, opts UpdateOptions) error {
 	images := in.composeImages(st)
 	var services []string
+	held := ""
 	for _, c := range []string{ComponentTraefik, ComponentCrowdSec} {
 		if !opts.wants(c) {
 			continue
@@ -650,6 +666,16 @@ func (in *Installer) updateDockerComponents(ctx context.Context, st *state.State
 		}
 		if tag := pinnedTag(img); tag != "" {
 			in.UI.Warn(fmt.Sprintf("%s is pinned to %s in docker-compose.yml, so a pull keeps that version: change the tag to move to a newer release", svc, img))
+		}
+		if c == ComponentTraefik {
+			if hold := in.traefikImageHold(ctx, st, svc, img, opts.Major); hold != "" {
+				in.UI.Info(hold)
+				held = svc
+				if opts.only(c) {
+					return nil
+				}
+				continue
+			}
 		}
 		services = append(services, svc)
 	}
@@ -667,6 +693,8 @@ func (in *Installer) updateDockerComponents(ctx context.Context, st *state.State
 	if !opts.only(ComponentAll) {
 		pull = append(pull, services...)
 		up = append(up, services...)
+	} else if held != "" {
+		pull = append(pull, servicesExcept(images, held)...)
 	}
 	answered := false
 	var before string
@@ -703,6 +731,74 @@ func (in *Installer) updateDockerComponents(ctx context.Context, st *state.State
 	return nil
 }
 
+func servicesExcept(images map[string]string, skip string) []string {
+	var out []string
+	for name, img := range images {
+		if name != skip && img != "" {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func floatingTag(image string) bool {
+	if strings.Contains(image, "@") {
+		return false
+	}
+	tag := state.ImageTag(image)
+	return tag == "" || tag == "latest"
+}
+
+func imageRepo(image string) string {
+	slash := strings.LastIndex(image, "/")
+	if i := strings.LastIndex(image, ":"); i > slash {
+		return image[:i]
+	}
+	return image
+}
+
+func (in *Installer) runningTraefik(ctx context.Context, st *state.State, svc string) string {
+	ctx, cancel := context.WithTimeout(ctx, dockerLookupTimeout)
+	defer cancel()
+	out, err := in.composeCmd(ctx, st.Dir, "ps", "-a", "-q", svc).Output()
+	ids := strings.Fields(string(out))
+	if err != nil || len(ids) != 1 {
+		return ""
+	}
+	label, err := host.DockerCommand(ctx, "inspect", "--format", `{{index .Config.Labels "org.opencontainers.image.version"}}`, ids[0]).Output()
+	if err != nil {
+		return ""
+	}
+	v, ok := ghrelease.ParseVersion(strings.TrimSpace(string(label)))
+	if !ok || !v.Exact() {
+		return ""
+	}
+	return v.String()
+}
+
+func (in *Installer) traefikImageHold(ctx context.Context, st *state.State, svc, image string, allowMajor bool) string {
+	if allowMajor || !floatingTag(image) {
+		return ""
+	}
+	line := imageRepo(image) + ":v3"
+	current := in.runningTraefik(ctx, st, svc)
+	cv, ok := ghrelease.ParseVersion(current)
+	if !ok {
+		return fmt.Sprintf("the running Traefik version is unknown, so tm does not pull %s, which can be a new major version: set a major tag such as %s in docker-compose.yml, or run tm update traefik --major", image, line)
+	}
+	line = fmt.Sprintf("%s:v%d", imageRepo(image), cv.Major)
+	latest, err := latestRelease(ctx, ghrelease.TraefikRepo)
+	lv, ok := ghrelease.ParseVersion(latest)
+	if err != nil || !ok {
+		return fmt.Sprintf("the newest Traefik release could not be looked up, so tm does not pull %s, which can be a new major version: set the image to %s in docker-compose.yml, or run tm update traefik --major", image, line)
+	}
+	if lv.Major > cv.Major {
+		return fmt.Sprintf("Traefik %s is a new major version, so tm keeps %s on %s: set the image to %s in docker-compose.yml to keep getting v%d updates, or run tm update traefik --major", latest, svc, current, line, cv.Major)
+	}
+	return ""
+}
+
 type ComponentReport struct {
 	Name      string
 	Source    string
@@ -724,6 +820,8 @@ func (in *Installer) ComponentReports(ctx context.Context, st *state.State, allo
 			r := ComponentReport{Name: c.name, Installed: img}
 			if tag := pinnedTag(img); tag != "" {
 				r.Note = "pinned in docker-compose.yml"
+			} else if c.key == ComponentTraefik && in.traefikImageHold(ctx, st, svc, img, allowMajor) != "" {
+				r.Note = "held on the installed major version, tm update traefik --major pulls the newest " + img
 			} else {
 				r.Note = "tm update pulls the newest " + img
 			}
