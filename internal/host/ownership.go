@@ -168,6 +168,32 @@ func checkTrusted(path string, dir bool, alsoUID int64) error {
 	return nil
 }
 
+func CheckRootOnly(path string, dir bool) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || dir && !fi.IsDir() || !dir && !fi.Mode().IsRegular() {
+		kind := "file"
+		if dir {
+			kind = "directory"
+		}
+		return fmt.Errorf("%s is not a regular %s", path, kind)
+	}
+	if st.Uid != trustedUID {
+		owner := "uid " + ID(st.Uid)
+		if acct, err := LookupAccountID(ID(st.Uid)); err == nil {
+			owner = acct.Name
+		}
+		return fmt.Errorf("%s belongs to %s, not root", path, owner)
+	}
+	if fi.Mode().Perm()&0o022 != 0 || hasACL(path) {
+		return fmt.Errorf("%s can be changed by users other than root", path)
+	}
+	return nil
+}
+
 var getxattr = syscall.Getxattr
 
 func hasACL(path string) bool {

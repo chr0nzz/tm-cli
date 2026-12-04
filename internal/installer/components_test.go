@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -52,7 +53,7 @@ func cmdline(cmd *exec.Cmd) string {
 func newFakeHost(t *testing.T) *fakeHost {
 	t.Helper()
 	f := &fakeHost{t: t, written: map[string][]byte{}, existing: map[string]bool{}}
-	saved := []any{runCmd, outputCmd, hasCommand, pathExists, writeBinary, hostArch, packageManager, latestRelease, lineRelease, fetchTraefik, detectTraefik, detectCrowdSec, traefikReadyTimeout, traefikSettle, crowdsecReadyTimeout}
+	saved := []any{runCmd, outputCmd, hasCommand, pathExists, writeBinary, hostArch, packageManager, latestRelease, lineRelease, fetchTraefik, detectTraefik, detectCrowdSec, traefikReadyTimeout, traefikSettle, crowdsecReadyTimeout, checkRootOnly, isRoot}
 	runCmd = func(cmd *exec.Cmd) error {
 		line := cmdline(cmd)
 		if f.ctxAware {
@@ -88,6 +89,8 @@ func newFakeHost(t *testing.T) *fakeHost {
 	}
 	detectTraefik = func(string) (*state.NativeTraefik, error) { return nil, state.ErrNotFound }
 	detectCrowdSec = func() (*state.NativeCrowdSec, error) { return nil, state.ErrNotFound }
+	checkRootOnly = func(string, bool) error { return nil }
+	isRoot = func() bool { return false }
 	traefikReadyTimeout = 200 * time.Millisecond
 	traefikSettle = 0
 	crowdsecReadyTimeout = 0
@@ -107,6 +110,8 @@ func newFakeHost(t *testing.T) *fakeHost {
 		traefikReadyTimeout = saved[12].(time.Duration)
 		traefikSettle = saved[13].(time.Duration)
 		crowdsecReadyTimeout = saved[14].(time.Duration)
+		checkRootOnly = saved[15].(func(string, bool) error)
+		isRoot = saved[16].(func() bool)
 	})
 	return f
 }
@@ -246,7 +251,7 @@ func TestUpdateTraefikBinaryReplacesAtomicallyAndKeepsCaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.mustRun(
-		"cp -a "+bin+" "+bin+".prev",
+		"cp -a --remove-destination "+bin+" "+bin+".prev",
 		"write "+bin+".new",
 		"chown --reference="+bin+".prev "+bin+".new",
 		"setcap cap_net_bind_service=ep "+bin+".new",
@@ -302,7 +307,7 @@ func TestUpdateTraefikBinaryRollsBackWhenPingFails(t *testing.T) {
 	f.mustRun(
 		"mv -f "+bin+".new "+bin,
 		"systemctl restart traefik",
-		"cp -a "+bin+".prev "+bin+".new",
+		"cp -a --remove-destination "+bin+".prev "+bin+".new",
 	)
 	if restarts != 2 || version != "v3.8.0" {
 		t.Fatalf("restarts %d, version %s", restarts, version)
@@ -381,6 +386,11 @@ func TestFullNativeTraefikDefaultsToTheAPIPing(t *testing.T) {
 	}
 	if traefikRecord(agentBinaryState(t)) != nil {
 		t.Fatal("agent-binary has no Traefik until it is adopted")
+	}
+	st = state.New(a, "test", "")
+	st.TraefikPin = "v3.8"
+	if tr := traefikRecord(st); tr.Pin != "v3.8" || st.TraefikPin != "" {
+		t.Fatalf("full-native must keep the saved pin: %+v %q", tr, st.TraefikPin)
 	}
 }
 
@@ -586,7 +596,7 @@ func TestUpdateTraefikBinaryRollsBackAfterAnInterrupt(t *testing.T) {
 			}
 			f.onRun = func(line string) error {
 				switch line {
-				case "cp -a " + bin + ".prev " + bin + ".new":
+				case "cp -a --remove-destination " + bin + ".prev " + bin + ".new":
 					restoring = true
 				case "mv -f " + bin + ".new " + bin:
 					if !restoring {
@@ -616,7 +626,7 @@ func TestUpdateTraefikBinaryRollsBackAfterAnInterrupt(t *testing.T) {
 			if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "previous binary was restored") {
 				t.Fatalf("expected a restored binary and the interruption, got %v\nran:\n%s", err, strings.Join(f.ran, "\n"))
 			}
-			want := []string{"cp -a " + bin + ".prev " + bin + ".new", "mv -f " + bin + ".new " + bin, "systemctl restart traefik"}
+			want := []string{"cp -a --remove-destination " + bin + ".prev " + bin + ".new", "mv -f " + bin + ".new " + bin, "systemctl restart traefik"}
 			if got := f.ran[len(f.ran)-3:]; strings.Join(got, "\n") != strings.Join(want, "\n") {
 				t.Fatalf("rollback steps missing, ran:\n%s", strings.Join(f.ran, "\n"))
 			}
@@ -687,7 +697,7 @@ func TestAdoptedTraefikHealthCheckFollowsThePing(t *testing.T) {
 			if err := in.UpdateTraefikBinary(context.Background(), st, tr, false); err != nil {
 				t.Fatalf("update rolled back: %v", err)
 			}
-			if f.index("cp -a "+bin+".prev "+bin+".new") >= 0 {
+			if f.index("cp -a --remove-destination "+bin+".prev "+bin+".new") >= 0 {
 				t.Fatal("rolled back")
 			}
 			want := urls[c.stored]
@@ -778,6 +788,401 @@ func TestCrowdSecReportOnlyOffersNewerPackages(t *testing.T) {
 		r := crowdsecReport(context.Background(), &state.NativeCrowdSec{Unit: "crowdsec", Package: "crowdsec"}, "")
 		if r.Available != c.available || r.Latest != c.latest {
 			t.Errorf("%s -> %s: available %v latest %q, want %v %q", c.installed, c.candidate, r.Available, r.Latest, c.available, c.latest)
+		}
+	}
+}
+
+func TestReplaceTraefikRefusesFoldersOthersCanChange(t *testing.T) {
+	f := newFakeHost(t)
+	releases("v3.9.1", "v3.9.1", "v3.8.0")
+	bin := "/opt/traefik/traefik"
+	f.existing[bin] = true
+	f.outputs = func(line string) (string, error) {
+		if line == bin+" version" {
+			return "Version: 3.8.0", nil
+		}
+		return "", errors.New("unexpected " + line)
+	}
+	var checked []string
+	checkRootOnly = func(p string, dir bool) error {
+		checked = append(checked, p)
+		if p == "/opt/traefik" {
+			return errors.New(p + " can be changed by users other than root")
+		}
+		return nil
+	}
+	st := agentBinaryState(t)
+	tr := &state.NativeTraefik{Binary: bin, Unit: "traefik", Adopted: true}
+	err := quiet().UpdateTraefikBinary(context.Background(), st, tr, false)
+	if err == nil || !strings.Contains(err.Error(), "root alone") {
+		t.Fatalf("expected a refusal, got %v", err)
+	}
+	if len(f.ran) != 0 || len(f.written) != 0 {
+		t.Fatalf("nothing may change, ran %v", f.ran)
+	}
+	checked = nil
+	checkRootOnly = func(p string, dir bool) error {
+		checked = append(checked, p)
+		return nil
+	}
+	f.onRun = func(line string) error { return errors.New("stop") }
+	_ = quiet().UpdateTraefikBinary(context.Background(), st, tr, false)
+	want := "/opt/traefik /opt / " + bin
+	if strings.Join(checked[:4], " ") != want {
+		t.Fatalf("checked %v, want %s first", checked, want)
+	}
+}
+
+func TestReplaceTraefikRefusesAPackagedBinary(t *testing.T) {
+	f := newFakeHost(t)
+	releases("v3.9.1", "v3.9.1", "v3.8.0")
+	bin := "/usr/bin/traefik"
+	f.existing[bin] = true
+	hasCommand = func(name string) bool { return name == "dpkg" || name == "getcap" }
+	f.outputs = func(line string) (string, error) {
+		switch line {
+		case bin + " version":
+			return "Version: 3.8.0", nil
+		case "dpkg -S " + bin:
+			return "traefik: " + bin, nil
+		}
+		return "", errors.New("unexpected " + line)
+	}
+	st := agentBinaryState(t)
+	tr := &state.NativeTraefik{Binary: bin, Unit: "traefik", Adopted: true}
+	err := quiet().UpdateTraefikBinary(context.Background(), st, tr, false)
+	if err == nil || !strings.Contains(err.Error(), "traefik package: update it with the package manager") {
+		t.Fatalf("expected a package refusal, got %v", err)
+	}
+	if len(f.ran) != 0 || len(f.written) != 0 {
+		t.Fatalf("nothing may change, ran %v", f.ran)
+	}
+	f.outputs = func(line string) (string, error) {
+		switch line {
+		case bin + " version":
+			return "Version: 3.8.0", nil
+		case "dpkg -S " + bin:
+			return "traefik-doc: " + bin + "-docs", nil
+		}
+		return "", errors.New("unexpected " + line)
+	}
+	if owner := packageOwner(context.Background(), bin); owner != "" {
+		t.Fatalf("a near match is not an owner: %q", owner)
+	}
+}
+
+func TestReplaceTraefikDoesNotWriteThroughPlantedLinks(t *testing.T) {
+	f := newFakeHost(t)
+	releases("v3.9.1", "v3.9.1", "v3.8.0")
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "traefik")
+	prevVictim, nextVictim := filepath.Join(dir, "victim-prev"), filepath.Join(dir, "victim-next")
+	for p, body := range map[string]string{bin: "old", prevVictim: "keep", nextVictim: "keep"} {
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(prevVictim, bin+".prev"); err != nil {
+		t.Fatal(err)
+	}
+	f.existing[bin] = true
+	version := "v3.8.0"
+	restarts := 0
+	f.outputs = func(line string) (string, error) {
+		switch line {
+		case bin + " version":
+			return "Version: " + version, nil
+		case "systemctl is-active traefik":
+			if restarts > 1 {
+				return "active", nil
+			}
+			return "failed", nil
+		}
+		return "", errors.New("no caps")
+	}
+	runCmd = func(cmd *exec.Cmd) error {
+		line := cmdline(cmd)
+		f.ran = append(f.ran, line)
+		args := strings.Fields(line)
+		switch {
+		case args[0] == "cp":
+			if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
+				return errors.New(string(out))
+			}
+		case line == "mv -f "+bin+".new "+bin:
+			if restarts > 0 {
+				version = "v3.8.0"
+				return nil
+			}
+			version = "v3.9.1"
+			if err := os.Symlink(nextVictim, bin+".new"); err != nil {
+				return err
+			}
+		case line == "systemctl restart traefik":
+			restarts++
+		}
+		return nil
+	}
+	st := agentBinaryState(t)
+	tr := &state.NativeTraefik{Binary: bin, Unit: "traefik", Adopted: true}
+	err := quiet().UpdateTraefikBinary(context.Background(), st, tr, false)
+	if err == nil || !strings.Contains(err.Error(), "previous binary was restored") {
+		t.Fatalf("expected a rollback, got %v", err)
+	}
+	for _, v := range []string{prevVictim, nextVictim} {
+		if got, _ := os.ReadFile(v); string(got) != "keep" {
+			t.Fatalf("%s was written through a link: %q", v, got)
+		}
+	}
+	for _, p := range []string{bin + ".prev", bin + ".new"} {
+		fi, err := os.Lstat(p)
+		if err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("%s is still a link", p)
+		}
+		if err != nil || !fi.Mode().IsRegular() {
+			t.Fatalf("%s must be a plain copy: %v %v", p, fi, err)
+		}
+	}
+}
+
+func TestUpdatesRefuseBadComponentRecords(t *testing.T) {
+	f := newFakeHost(t)
+	releases("v3.9.1", "v3.9.1")
+	st := agentBinaryState(t)
+	for _, tr := range []*state.NativeTraefik{{Binary: "/bin/sh", Unit: "traefik"}, {Binary: "/usr/bin/traefik", Unit: "-x"}} {
+		if err := quiet().UpdateTraefikBinary(context.Background(), st, tr, false); err == nil {
+			t.Fatalf("%+v: expected a refusal", tr)
+		}
+	}
+	if err := quiet().UpdateCrowdSecPackage(context.Background(), &state.NativeCrowdSec{Unit: "crowdsec", Package: "-oDpkg::x"}, false); err == nil {
+		t.Fatal("expected a refusal for a bad package")
+	}
+	if len(f.ran) != 0 || len(f.written) != 0 {
+		t.Fatalf("nothing may run, ran %v", f.ran)
+	}
+}
+
+func TestTraefikPingOnlyUsesLoopback(t *testing.T) {
+	st := agentBinaryState(t)
+	cases := map[string]bool{
+		"http://127.0.0.1:8080/ping":           true,
+		"http://127.8.9.10:8080/ping":          true,
+		"http://[::1]:8080/ping":               true,
+		"http://localhost:8080/ping":           true,
+		"https://LOCALHOST:8443/ping":          true,
+		"http://192.168.1.5:8080/ping":         false,
+		"http://10.0.0.1:8080/ping":            false,
+		"http://example.com:8080/ping":         false,
+		"http://127.0.0.1.example.com:80/ping": false,
+		"http://u:p@127.0.0.1:8080/ping":       false,
+		"http://[::ffff:10.0.0.1]:8080/ping":   false,
+		"http://0.0.0.0:8080/ping":             false,
+		"file:///etc/passwd":                   false,
+		"gopher://127.0.0.1:70/":               false,
+		"http://127.0.0.1/ping":                false,
+	}
+	for raw, keep := range cases {
+		got := traefikPing(st, &state.NativeTraefik{Binary: "/usr/bin/traefik", Unit: "traefik", PingURL: raw, Adopted: true})
+		if keep && got != raw || !keep && got != "" {
+			t.Errorf("%s: got %q", raw, got)
+		}
+	}
+}
+
+func TestUpdateTraefikWithARemotePingChecksTheUnit(t *testing.T) {
+	f := newFakeHost(t)
+	releases("v3.9.1", "v3.9.1")
+	bin := "/opt/traefik/traefik"
+	f.existing[bin] = true
+	version := "v3.8.0"
+	active := 0
+	f.outputs = func(line string) (string, error) {
+		switch line {
+		case bin + " version":
+			return "Version: " + version, nil
+		case "systemctl is-active traefik":
+			active++
+			return "active", nil
+		}
+		return "", errors.New("unexpected")
+	}
+	f.onRun = func(line string) error {
+		if line == "mv -f "+bin+".new "+bin {
+			version = "v3.9.1"
+		}
+		return nil
+	}
+	st := agentBinaryState(t)
+	tr := &state.NativeTraefik{Binary: bin, Unit: "traefik", PingURL: "http://192.0.2.1:8080/ping", Adopted: true}
+	if err := quiet().UpdateTraefikBinary(context.Background(), st, tr, false); err != nil {
+		t.Fatal(err)
+	}
+	if active == 0 {
+		t.Fatal("a ping URL off this host must fall back to the unit check")
+	}
+}
+
+func TestTraefikVersionIsNeverRunFromABinaryOthersCanChange(t *testing.T) {
+	f := newFakeHost(t)
+	releases("v3.9.1", "v3.9.1", "v3.8.0")
+	bin := "/opt/traefik/traefik"
+	f.existing[bin] = true
+	var asked []string
+	f.outputs = func(line string) (string, error) {
+		asked = append(asked, line)
+		if line == bin+" version" {
+			return "Version: 3.8.0", nil
+		}
+		return "", errors.New("unexpected " + line)
+	}
+	for _, bad := range []string{bin, "/opt/traefik"} {
+		checkRootOnly = func(p string, dir bool) error {
+			if p == bad {
+				return errors.New(p + " belongs to bob, not root")
+			}
+			return nil
+		}
+		asked = nil
+		st := agentBinaryState(t)
+		tr := &state.NativeTraefik{Binary: bin, Unit: "traefik", Adopted: true}
+		if err := quiet().UpdateTraefikBinary(context.Background(), st, tr, false); err == nil || !strings.Contains(err.Error(), "root alone") {
+			t.Fatalf("%s: expected a refusal, got %v", bad, err)
+		}
+		isRoot = func() bool { return true }
+		st.Traefik = tr
+		reports := quiet().ComponentReports(context.Background(), st, false)
+		st.Traefik = nil
+		detectTraefik = func(string) (*state.NativeTraefik, error) { return tr, nil }
+		reports = append(reports, quiet().ComponentReports(context.Background(), st, false)...)
+		detectTraefik = func(string) (*state.NativeTraefik, error) { return nil, state.ErrNotFound }
+		isRoot = func() bool { return false }
+		for _, line := range asked {
+			if line == bin+" version" {
+				t.Fatalf("%s: tm ran %s", bad, line)
+			}
+		}
+		if len(reports) != 2 || reports[0].Installed != traefikNotRootOwned || reports[1].Installed != traefikNotRootOwned {
+			t.Fatalf("%s: reports %+v", bad, reports)
+		}
+	}
+	checkRootOnly = func(string, bool) error { return nil }
+	isRoot = func() bool { return true }
+	st := agentBinaryState(t)
+	st.Traefik = &state.NativeTraefik{Binary: bin, Unit: "traefik", Adopted: true}
+	if r := quiet().ComponentReports(context.Background(), st, false); len(r) != 1 || r[0].Installed != "v3.8.0" {
+		t.Fatalf("a root-only binary must report its version: %+v", r)
+	}
+}
+
+func TestUpdateTraefikBinaryChecksTheRecordFirst(t *testing.T) {
+	f := newFakeHost(t)
+	releases("v3.9.1", "v3.9.1")
+	checked := 0
+	checkRootOnly = func(string, bool) error { checked++; return nil }
+	asked := 0
+	f.outputs = func(string) (string, error) { asked++; return "", errors.New("no") }
+	for _, tr := range []*state.NativeTraefik{{Binary: "/opt/t*/traefik", Unit: "traefik"}, {Binary: "/opt//traefik", Unit: "traefik"}, {Binary: "/opt/traefik/traefik", Unit: "-x"}} {
+		if err := quiet().UpdateTraefikBinary(context.Background(), agentBinaryState(t), tr, false); err == nil {
+			t.Fatalf("%+v: expected a refusal", tr)
+		}
+	}
+	if checked != 0 || asked != 0 || len(f.ran) != 0 {
+		t.Fatalf("nothing may be looked at before the record is checked: %d checks, %d commands, ran %v", checked, asked, f.ran)
+	}
+}
+
+func TestCheckTraefikBinaryRefusesTheFileItself(t *testing.T) {
+	f := newFakeHost(t)
+	bin := "/opt/traefik/traefik"
+	f.existing[bin] = true
+	checkRootOnly = func(p string, dir bool) error {
+		if p == bin && !dir {
+			return errors.New(p + " can be changed by users other than root")
+		}
+		return nil
+	}
+	if err := checkTraefikBinary(context.Background(), bin); err == nil || !strings.Contains(err.Error(), "root alone") {
+		t.Fatalf("expected a refusal, got %v", err)
+	}
+}
+
+func TestPackageOwnerSkipsDiversionsAndChecksBothSpellings(t *testing.T) {
+	newFakeHost(t)
+	hasCommand = func(name string) bool { return name == "dpkg" }
+	var out map[string]string
+	outputCmd = func(cmd *exec.Cmd) (string, error) {
+		if v, ok := out[cmdline(cmd)]; ok {
+			return v, nil
+		}
+		return "", errors.New("dpkg-query: no path found")
+	}
+	ctx := context.Background()
+	out = map[string]string{"dpkg -S /usr/bin/traefik": "diversion by local from: /usr/bin/traefik\ndiversion by local to: /usr/bin/traefik.real"}
+	if got := packageOwner(ctx, "/usr/bin/traefik"); got != "" {
+		t.Fatalf("a diversion is not a package: %q", got)
+	}
+	out["dpkg -S /usr/bin/traefik"] += "\ntraefik: /usr/bin/traefik"
+	if got := packageOwner(ctx, "/usr/bin/traefik"); got != "traefik" {
+		t.Fatalf("got %q", got)
+	}
+	for bin, other := range map[string]string{"/usr/bin/traefik": "/bin/traefik", "/bin/traefik": "/usr/bin/traefik", "/usr/sbin/traefik": "/sbin/traefik", "/sbin/traefik": "/usr/sbin/traefik"} {
+		out = map[string]string{"dpkg -S " + other: "traefik: " + other}
+		if got := packageOwner(ctx, bin); got != "traefik" {
+			t.Errorf("%s: the package lists %s, got %q", bin, other, got)
+		}
+	}
+	out = map[string]string{"dpkg -S /usr/bin/traefik": "traefik: /usr/bin/traefik"}
+	if got := packageOwner(ctx, "/opt/bin/traefik"); got != "" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestRollbackChecksFoldersAndTheKeptCopy(t *testing.T) {
+	bin := "/opt/traefik/traefik"
+	for _, bad := range []string{"/opt/traefik", bin + ".prev"} {
+		f := newFakeHost(t)
+		checkRootOnly = func(p string, dir bool) error {
+			if p == bad {
+				return errors.New(p + " can be changed by users other than root")
+			}
+			return nil
+		}
+		st := agentBinaryState(t)
+		tr := &state.NativeTraefik{Binary: bin, Unit: "traefik", Adopted: true}
+		err := quiet().rollbackTraefik(context.Background(), st, tr, "v3.9.1", "", true, errors.New("down"))
+		if err == nil || !strings.Contains(err.Error(), "not healthy") || !strings.Contains(err.Error(), bad) {
+			t.Fatalf("%s: expected a refusal naming it, got %v", bad, err)
+		}
+		if len(f.ran) != 0 {
+			t.Fatalf("%s: nothing may be restored, ran %v", bad, f.ran)
+		}
+	}
+}
+
+func TestAdoptedHealthCheckNeverProbesAnotherHost(t *testing.T) {
+	newFakeHost(t)
+	remote := "http://192.0.2.1:8080/ping"
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, moved := range []bool{false, true} {
+		stored := remote
+		if moved {
+			stored = "http://127.0.0.1:1/ping"
+			detectTraefik = func(string) (*state.NativeTraefik, error) {
+				return &state.NativeTraefik{Binary: "/opt/traefik/traefik", Unit: "traefik", PingURL: remote, Adopted: true}, nil
+			}
+		}
+		var out bytes.Buffer
+		tr := &state.NativeTraefik{Binary: "/opt/traefik/traefik", Unit: "traefik", PingURL: stored, Adopted: true}
+		got := (&Installer{UI: ui.NewPlain(&out)}).healthCheckFor(ctx, tr)
+		if got != tr || got.PingURL != remote {
+			t.Fatalf("moved=%v: a ping off this host is never probed, got %+v", moved, got)
+		}
+		if strings.Contains(out.String(), "does not answer") || strings.Contains(out.String(), "tm uses that") {
+			t.Fatalf("moved=%v: output %q", moved, out.String())
+		}
+		if moved && !strings.Contains(out.String(), "not on this host, so tm checks that traefik stays active instead") {
+			t.Fatalf("expected the unit check message, got %q", out.String())
 		}
 	}
 }

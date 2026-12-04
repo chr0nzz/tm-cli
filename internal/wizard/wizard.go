@@ -57,7 +57,7 @@ func sectionsFor(mode answers.Mode) []section {
 			sec("general", "General", (*wizard).tmdGeneral),
 			sec("network", "Network", (*wizard).tmdNetwork),
 			sec("access", "Access", (*wizard).tmdAccess),
-			sec("config", "Dynamic config", (*wizard).configLayout),
+			sec("config", "Dynamic config", (*wizard).tmdConfig),
 			sec("mounts", "Optional mounts", (*wizard).tmdMounts),
 			sec("crowdsec", "CrowdSec", (*wizard).tmdCrowdSec),
 		}
@@ -545,6 +545,16 @@ func withDefault(value *string, check func(string) error) func(string) error {
 
 func checkedInput(title string, value *string, check func(string) error) *huh.Input {
 	return input(title, value).Validate(withDefault(value, check))
+}
+
+func middlewaresInput(value *string) *huh.Input {
+	return huh.NewInput().
+		Title("Middlewares on the Traefik Manager route (optional)").
+		Description("Comma separated, for example tailnet-only@file. Used only with a domain.").
+		Value(value).
+		Validate(func(s string) error {
+			return answers.ValidateMiddlewares("middlewares", answers.ParseMiddlewares(s))
+		})
 }
 
 func requiredInput(title string, value *string, msg string) *huh.Input {

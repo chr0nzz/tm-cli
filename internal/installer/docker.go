@@ -21,8 +21,23 @@ func (in *Installer) installDocker(ctx context.Context, a *answers.Answers, out 
 	if err := prepareDockerDir(ctx, a.Dir); err != nil {
 		return err
 	}
+	var created []string
+	if a.NativeTraefik() {
+		var err error
+		if created, err = in.prepareNativeTraefik(ctx, a); err != nil {
+			return err
+		}
+	}
 	if err := in.writeOutput(a, out, st, nil); err != nil {
 		return err
+	}
+	if a.NativeTraefik() {
+		if err := in.ownCreated(ctx, created); err != nil {
+			return err
+		}
+		if err := in.enableRestartWatcher(ctx, a); err != nil {
+			return err
+		}
 	}
 	in.UI.Step("Pulling images")
 	if err := in.compose(ctx, a.Dir, "pull"); err != nil {
@@ -33,6 +48,9 @@ func (in *Installer) installDocker(ctx context.Context, a *answers.Answers, out 
 		return err
 	}
 	in.UI.OK("Services started")
+	if a.NativeTraefik() {
+		in.recordNativeComponents(st)
+	}
 	if a.Mode == answers.ModeFull && a.CrowdSec.Mode == answers.CrowdSecInstall && a.CrowdSec.MachineID != "" {
 		in.registerCrowdSecMachine(ctx, a.CrowdSec.MachineID, a.Secrets[answers.SecretCrowdSecMachinePassword])
 	}

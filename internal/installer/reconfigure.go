@@ -53,9 +53,24 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 			}
 		}
 	}
-	out, err := render.Render(render.Input{Answers: a, User: user, Static: static})
+	input := render.Input{Answers: a, User: user, Static: static}
+	var created []string
+	if a.NativeTraefik() {
+		if input.ContainerUser, input.Routing, err = in.nativeTraefikInput(ctx, a, false); err != nil {
+			return err
+		}
+	}
+	out, err := render.Render(input)
 	if err != nil {
 		return err
+	}
+	if a.NativeTraefik() {
+		if err := in.guardNativeRoute(a, st.OwnedFiles, out, false); err != nil {
+			return err
+		}
+		if created, err = in.prepareNativeTraefik(ctx, a); err != nil {
+			return err
+		}
 	}
 	modified, err := st.Modified()
 	if err != nil {
@@ -88,27 +103,9 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 			return ErrAborted
 		}
 	}
-	overwrite := map[string]bool{}
-	for _, f := range out.Files {
-		if f.CreateOnly || f.Fill || f.Untracked || f.Path == ".env" {
-			continue
-		}
-		if !changed[f.Path] {
-			continue
-		}
-		full := resolvePath(st.Dir, f.Path)
-		ok, err := in.confirm(fmt.Sprintf("%s was modified outside tm since it was written. Overwrite it? (a backup is kept)", f.Path), false)
-		if err != nil {
-			return err
-		}
-		overwrite[f.Path] = ok
-		if ok {
-			if err := in.backup(a, full); err != nil {
-				return err
-			}
-		} else {
-			in.UI.Warn("keeping " + f.Path + " as is; run tm reconfigure again to apply the change later")
-		}
+	overwrite, err := in.confirmOverwrites(a, st.Dir, out.Files, changed)
+	if err != nil {
+		return err
 	}
 	if keep, asked := overwrite[composeName]; !asked || keep {
 		if err := in.ensureProxySupport(ctx, a, out); err != nil {
@@ -208,6 +205,14 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 		}
 		in.UI.OK("tma restarted")
 	default:
+		if a.NativeTraefik() {
+			if err := in.ownCreated(ctx, created); err != nil {
+				return err
+			}
+			if err := in.enableRestartWatcher(ctx, a); err != nil {
+				return err
+			}
+		}
 		if imageSourceChanged(&prev, a) {
 			if err := in.pullApp(ctx, st); err != nil {
 				return err
@@ -288,6 +293,9 @@ func (in *Installer) backup(a *answers.Answers, path string) error {
 		return host.WriteFile(dest, data, mode)
 	}
 	data, err := host.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -409,4 +417,37 @@ func putEnvLine(into map[string]string, line string, only map[string]bool) {
 		return
 	}
 	into[k] = strings.Trim(v, `"'`)
+}
+
+func (in *Installer) confirmOverwrites(a *answers.Answers, dir string, files []render.File, changed map[string]bool) (map[string]bool, error) {
+	overwrite := map[string]bool{}
+	for _, f := range files {
+		if f.CreateOnly || f.Fill || f.Untracked || f.Path == ".env" {
+			continue
+		}
+		full := resolvePath(dir, f.Path)
+		if !askOverwrite(changed[f.Path], full) {
+			if changed[f.Path] {
+				in.UI.Info(f.Path + " was missing, tm writes it again")
+			}
+			continue
+		}
+		ok, err := in.confirm(fmt.Sprintf("%s was modified outside tm since it was written. Overwrite it? (a backup is kept)", f.Path), false)
+		if err != nil {
+			return nil, err
+		}
+		overwrite[f.Path] = ok
+		if ok {
+			if err := in.backup(a, full); err != nil {
+				return nil, err
+			}
+		} else {
+			in.UI.Warn("keeping " + f.Path + " as is; run tm reconfigure again to apply the change later")
+		}
+	}
+	return overwrite, nil
+}
+
+func askOverwrite(changed bool, path string) bool {
+	return changed && host.Exists(path)
 }

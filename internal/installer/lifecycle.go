@@ -133,6 +133,14 @@ func (in *Installer) Services(ctx context.Context, st *state.State) []ServiceSta
 			status, image := containerStatus(ctx, name)
 			out = append(out, ServiceStatus{Name: name, Status: status, Image: image})
 		}
+		if a.NativeTraefik() && a.UsesRestart() {
+			out = append(out, ServiceStatus{Name: restartPathUnit, Status: unitStatus(ctx, restartPathUnit)})
+		}
+		if a.NativeTraefik() {
+			for _, u := range nativeTraefikUnits(st) {
+				out = append(out, ServiceStatus{Name: u + ".service", Status: unitStatus(ctx, u)})
+			}
+		}
 	}
 	if st.Mode.IsSystemd() {
 		var units []string
@@ -196,6 +204,9 @@ func (in *Installer) URLs(st *state.State) [][2]string {
 		}
 		return append(urls, [2]string{"Traefik Manager", "http://" + ip + ":" + a.Native.Port})
 	case answers.ModeTMDocker:
+		if a.NativeTraefik() {
+			return nativeTraefikURLs(a)
+		}
 		if a.Access.ViaTraefik {
 			return [][2]string{{"Traefik Manager", a.Scheme() + "://" + a.Hosts.Manager}}
 		}
@@ -225,7 +236,9 @@ func (in *Installer) CheckHealth(ctx context.Context, st *state.State) Health {
 		url = a.Scheme() + "://127.0.0.1"
 		hostHeader = a.Hosts.Manager
 	case answers.ModeTMDocker:
-		if a.Access.ViaTraefik {
+		if a.NativeTraefik() {
+			url = "http://" + a.ManagerHostPort()
+		} else if a.Access.ViaTraefik {
 			url = a.Scheme() + "://127.0.0.1"
 			hostHeader = a.Hosts.Manager
 		} else {
@@ -507,6 +520,16 @@ func (in *Installer) Control(ctx context.Context, st *state.State, action, targe
 		}
 		return errors.Join(errs...)
 	default:
+		if unit, ok, err := nativeTraefikTarget(st, target); ok {
+			if err != nil {
+				return err
+			}
+			if err := host.Systemctl(ctx, action, unit); err != nil {
+				return err
+			}
+			in.UI.OK(unit + " " + pastTense(action))
+			return nil
+		}
 		service := ""
 		if target != "" {
 			s, err := in.dockerTarget(ctx, st, action, target)
@@ -533,7 +556,19 @@ func (in *Installer) Control(ctx context.Context, st *state.State, action, targe
 			done = service
 		}
 		in.UI.OK(done + " " + pastTense(action))
-		return nil
+		if action != "restart" || service != "" || !st.Answers.NativeTraefik() {
+			return nil
+		}
+		var errs []error
+		for _, unit := range nativeTraefikUnits(st) {
+			if err := host.Systemctl(ctx, action, unit); err != nil {
+				in.UI.Warn("could not restart " + unit + ": " + err.Error())
+				errs = append(errs, fmt.Errorf("%s: %w", unit, err))
+				continue
+			}
+			in.UI.OK(unit + " " + pastTense(action))
+		}
+		return errors.Join(errs...)
 	}
 }
 
@@ -811,6 +846,9 @@ func (in *Installer) Uninstall(ctx context.Context, st *state.State, opts Uninst
 			return err
 		}
 		in.UI.OK("containers removed")
+		if a.NativeTraefik() {
+			in.removeNativeRoute(st)
+		}
 		if opts.Purge {
 			if err := host.Remove(st.Dir, true); err != nil {
 				return err
