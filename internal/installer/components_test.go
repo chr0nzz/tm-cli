@@ -752,3 +752,32 @@ func TestAgentUpdateNeverMovesBackwards(t *testing.T) {
 		})
 	}
 }
+
+func TestCrowdSecReportOnlyOffersNewerPackages(t *testing.T) {
+	cases := []struct {
+		installed, candidate string
+		available            bool
+		latest               string
+	}{
+		{"1.6.3", "1.6.4", true, "1.6.4"},
+		{"1.6.4", "1.6.4", false, "1.6.4"},
+		{"1.6.10", "1.6.9", false, ""},
+		{"1.6.4-1", "1.6.4-1~bpo12+1", false, ""},
+		{"1.6.4~rc1", "1.6.4", true, "1.6.4"},
+		{"1:1.6.0", "1.7.0", false, ""},
+		{"1.6.4-1", "1.6.4-2", true, "1.6.4-2"},
+	}
+	for _, c := range cases {
+		f := newFakeHost(t)
+		f.outputs = func(line string) (string, error) {
+			if line == "apt-cache policy crowdsec" {
+				return "crowdsec:\n  Installed: " + c.installed + "\n  Candidate: " + c.candidate + "\n", nil
+			}
+			return "version: v1.6.4", nil
+		}
+		r := crowdsecReport(context.Background(), &state.NativeCrowdSec{Unit: "crowdsec", Package: "crowdsec"}, "")
+		if r.Available != c.available || r.Latest != c.latest {
+			t.Errorf("%s -> %s: available %v latest %q, want %v %q", c.installed, c.candidate, r.Available, r.Latest, c.available, c.latest)
+		}
+	}
+}

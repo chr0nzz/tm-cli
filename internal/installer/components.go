@@ -888,7 +888,15 @@ func crowdsecReport(ctx context.Context, c *state.NativeCrowdSec, note string) C
 	case "apt-get":
 		if candidate != "" {
 			r.Latest = candidate
-			r.Available = installed != "" && installed != candidate
+			r.Available = installed != "" && host.CompareDebVersions(candidate, installed) > 0
+			if installed != "" && host.CompareDebVersions(candidate, installed) < 0 {
+				r.Latest = ""
+				notes := []string{"the package source offers the older " + candidate}
+				if r.Note != "" {
+					notes = append([]string{r.Note}, notes...)
+				}
+				r.Note = strings.Join(notes, ", ")
+			}
 			if installed != "" {
 				r.Source += ", package " + installed
 			}
