@@ -248,3 +248,139 @@ func TestFinishUpdateSavesPrintsTheStatusAndFails(t *testing.T) {
 		}
 	}
 }
+
+func TestChangingCommandsWaitForTheLock(t *testing.T) {
+	bin, dir := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TM_REGISTRY", filepath.Join(dir, "installs.yml"))
+	a := answers.Defaults(answers.ModeTMDocker)
+	a.Dir = dir
+	a.Access.ViaTraefik = false
+	a.Access.Port = "1"
+	a.Finalize()
+	st := state.New(a, "test", "docker compose")
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	orig := updateComponents
+	defer func() { updateComponents = orig }()
+	ran := false
+	updateComponents = func(*installer.Installer, context.Context, *state.State, installer.UpdateOptions) error {
+		ran = true
+		return nil
+	}
+	held, err := state.LockFor(st.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"update"}, {"update", "--adopt", "--check"}, {"uninstall", "--yes"}} {
+		_, err := run(t, append(args, "--dir", dir)...)
+		if !errors.Is(err, state.ErrLocked) {
+			t.Errorf("%v: want the lock error, got %v", args, err)
+		}
+	}
+	if ran {
+		t.Fatal("update ran while another run held the lock")
+	}
+	if _, err := os.Stat(st.Path); err != nil {
+		t.Fatalf("uninstall removed the state while locked: %v", err)
+	}
+	held.Unlock()
+	if _, err := run(t, "update", "--dir", dir); err != nil || !ran {
+		t.Fatalf("update after the lock was released: ran %v, %v", ran, err)
+	}
+}
+
+func TestSelfUpdateNeverMovesBackwards(t *testing.T) {
+	orig := latestTM
+	defer func() { latestTM = orig }()
+	latestTM = func(context.Context, string) (string, error) { return "v1.16.2", nil }
+	cases := []struct {
+		current, requested string
+		force              bool
+		target, fails      string
+	}{
+		{"1.16.1", "", false, "v1.16.2", ""},
+		{"1.16.2", "", false, "", ""},
+		{"1.17.0", "", false, "", ""},
+		{"1.16.10", "", false, "", ""},
+		{"1.16.2-4-gabc1234", "", false, "", ""},
+		{"1.16.2-4-gabc1234-dirty", "", false, "", ""},
+		{"1.16.1-4-gabc1234", "", false, "v1.16.2", ""},
+		{"dev", "", false, "", "development build"},
+		{"abc1234", "", false, "", "development build"},
+		{"dev", "", true, "v1.16.2", ""},
+		{"1.16.2", "1.16.0", false, "", "not newer"},
+		{"1.16.2", "v1.16.0", true, "v1.16.0", ""},
+		{"1.16.0", "1.16.1", false, "v1.16.1", ""},
+		{"1.16.0", "../x", false, "", "not a release version"},
+	}
+	for _, c := range cases {
+		p, err := planSelfUpdate(context.Background(), c.current, c.requested, c.force)
+		if c.fails != "" {
+			if err == nil || !strings.Contains(err.Error(), c.fails) {
+				t.Errorf("%s -> %q: want %q, got %+v %v", c.current, c.requested, c.fails, p, err)
+			}
+			continue
+		}
+		if err != nil || p.Target != c.target {
+			t.Errorf("%s -> %q force %v: got %q %v, want %q", c.current, c.requested, c.force, p.Target, err, c.target)
+		}
+	}
+}
+
+func lockTestInstall(t *testing.T) (string, *answers.Answers) {
+	t.Helper()
+	bin, dir := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TM_REGISTRY", filepath.Join(dir, "installs.yml"))
+	a := answers.Defaults(answers.ModeTMDocker)
+	a.Dir = filepath.Join(dir, "stack")
+	a.Access.ViaTraefik = false
+	a.Access.Port = "1"
+	a.Finalize()
+	return dir, a
+}
+
+func TestInstallWaitsForTheLock(t *testing.T) {
+	dir, a := lockTestInstall(t)
+	p := filepath.Join(dir, "a.yml")
+	if err := dumpAnswers(a, p); err != nil {
+		t.Fatal(err)
+	}
+	held, err := state.LockFor(state.PathFor(a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Unlock()
+	if _, err := run(t, "install", "--answers", p, "--yes"); !errors.Is(err, state.ErrLocked) {
+		t.Fatalf("want the lock error, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(a.Dir, "docker-compose.yml")); err == nil {
+		t.Fatal("install wrote files while another run held the lock")
+	}
+}
+
+func TestReconfigureAndAddWaitForTheLock(t *testing.T) {
+	_, a := lockTestInstall(t)
+	st := state.New(a, "test", "docker compose")
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	held, err := state.LockFor(st.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Unlock()
+	for _, args := range [][]string{{"reconfigure"}, {"add", "crowdsec"}} {
+		if _, err := run(t, append(args, "--dir", a.Dir)...); !errors.Is(err, state.ErrLocked) {
+			t.Errorf("%v: want the lock error, got %v", args, err)
+		}
+	}
+}

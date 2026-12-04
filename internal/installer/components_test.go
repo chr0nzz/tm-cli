@@ -27,6 +27,18 @@ type fakeHost struct {
 	onRun    func(args string) error
 	written  map[string][]byte
 	existing map[string]bool
+	ctxAware bool
+}
+
+func contextDone(cmd *exec.Cmd) error {
+	probe := *cmd
+	probe.Err = nil
+	probe.Path = "/nonexistent/tm-test-probe"
+	probe.Stdin, probe.Stdout, probe.Stderr = nil, nil, nil
+	if err := probe.Start(); errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return nil
 }
 
 func cmdline(cmd *exec.Cmd) string {
@@ -43,6 +55,12 @@ func newFakeHost(t *testing.T) *fakeHost {
 	saved := []any{runCmd, outputCmd, hasCommand, pathExists, writeBinary, hostArch, packageManager, latestRelease, lineRelease, fetchTraefik, detectTraefik, detectCrowdSec, traefikReadyTimeout, traefikSettle, crowdsecReadyTimeout}
 	runCmd = func(cmd *exec.Cmd) error {
 		line := cmdline(cmd)
+		if f.ctxAware {
+			if err := contextDone(cmd); err != nil {
+				f.ran = append(f.ran, "cancelled "+line)
+				return err
+			}
+		}
 		f.ran = append(f.ran, line)
 		if f.onRun != nil {
 			return f.onRun(line)
@@ -150,7 +168,8 @@ func TestPlanTraefik(t *testing.T) {
 		{"pin minor line", "v4.0.0", "v3.8.0", "v3.8", false, "v3.8.2", "", false},
 		{"pin exact older", "v4.0.0", "v3.9.1", "v3.8.0", false, "v3.8.0", "", false},
 		{"pin matches", "v4.0.0", "v3.8.2", "v3.8", false, "v3.8.2", "", true},
-		{"unknown current", "v3.9.1", "", "", false, "v3.9.1", "", false},
+		{"unknown current allowed with --major", "v4.0.0", "", "", true, "v4.0.0", "", false},
+		{"unknown current with a pin", "v4.0.0", "", "v3.8", false, "v3.8.2", "", false},
 		{"newer than latest", "v3.9.1", "v3.10.0", "", false, "v3.9.1", "", true},
 	}
 	for _, c := range cases {
@@ -162,6 +181,26 @@ func TestPlanTraefik(t *testing.T) {
 		if p.Target != c.target || p.Held != c.held || p.UpToDate != c.upToDate {
 			t.Errorf("%s: got target %s held %q upToDate %v, want %s %q %v", c.name, p.Target, p.Held, p.UpToDate, c.target, c.held, c.upToDate)
 		}
+	}
+}
+
+func TestPlanTraefikRefusesAnUnknownVersion(t *testing.T) {
+	f := newFakeHost(t)
+	releases("v4.0.0", "v4.0.0", "v3.9.1")
+	if _, err := planTraefik(context.Background(), "", "", false); !errors.Is(err, errTraefikUnknown) {
+		t.Fatalf("want a refusal, got %v", err)
+	}
+	f.outputs = func(string) (string, error) { return "", errors.New("no version") }
+	bin := "/usr/local/bin/traefik"
+	f.existing[bin] = true
+	st := agentBinaryState(t)
+	in := &Installer{UI: ui.NewPlain(&bytes.Buffer{})}
+	err := in.UpdateTraefikBinary(context.Background(), st, &state.NativeTraefik{Binary: bin, Unit: "traefik", Adopted: true}, false)
+	if !errors.Is(err, errTraefikUnknown) || !strings.Contains(err.Error(), "--major") {
+		t.Fatalf("want a refusal naming --major, got %v", err)
+	}
+	if len(f.ran) != 0 {
+		t.Fatalf("nothing may run, ran %v", f.ran)
 	}
 }
 
@@ -226,6 +265,7 @@ func TestUpdateTraefikBinaryRollsBackWhenPingFails(t *testing.T) {
 	f := newFakeHost(t)
 	releases("v3.9.1", "v3.9.1", "v3.8.0")
 	var healthy atomic.Bool
+	healthy.Store(true)
 	srv := pingServer(&healthy)
 	defer srv.Close()
 	bin := "/usr/local/bin/traefik"
@@ -517,6 +557,199 @@ func TestCrowdSecReportFromAptPolicy(t *testing.T) {
 	r := crowdsecReport(context.Background(), &state.NativeCrowdSec{Unit: "crowdsec", Package: "crowdsec"}, "")
 	if r.Installed != "v1.6.3" || r.Latest != "1.6.4" || !r.Available {
 		t.Fatalf("report %+v", r)
+	}
+}
+
+func TestUpdateTraefikBinaryRollsBackAfterAnInterrupt(t *testing.T) {
+	for _, at := range []string{"swap", "health"} {
+		t.Run(at, func(t *testing.T) {
+			f := newFakeHost(t)
+			f.ctxAware = true
+			traefikReadyTimeout = 5 * time.Second
+			releases("v3.9.1", "v3.9.1", "v3.8.0")
+			var healthy atomic.Bool
+			healthy.Store(true)
+			srv := pingServer(&healthy)
+			defer srv.Close()
+			bin := "/usr/local/bin/traefik"
+			f.existing[bin] = true
+			version := "v3.8.0"
+			restarts := 0
+			restoring := false
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f.outputs = func(line string) (string, error) {
+				if line == bin+" version" {
+					return "Version: " + version, nil
+				}
+				return "", errors.New("no caps")
+			}
+			f.onRun = func(line string) error {
+				switch line {
+				case "cp -a " + bin + ".prev " + bin + ".new":
+					restoring = true
+				case "mv -f " + bin + ".new " + bin:
+					if !restoring {
+						version = "v3.9.1"
+						if at == "swap" {
+							cancel()
+						}
+					} else {
+						version = "v3.8.0"
+					}
+				case "systemctl restart traefik":
+					restarts++
+					healthy.Store(version == "v3.8.0")
+					if at == "health" && restarts == 1 {
+						go func() {
+							time.Sleep(50 * time.Millisecond)
+							cancel()
+						}()
+					}
+				}
+				return nil
+			}
+			st := agentBinaryState(t)
+			tr := &state.NativeTraefik{Binary: bin, Unit: "traefik", PingURL: srv.URL + "/ping", Adopted: true}
+			in := &Installer{UI: ui.NewPlain(&bytes.Buffer{})}
+			err := in.UpdateTraefikBinary(ctx, st, tr, false)
+			if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "previous binary was restored") {
+				t.Fatalf("expected a restored binary and the interruption, got %v\nran:\n%s", err, strings.Join(f.ran, "\n"))
+			}
+			want := []string{"cp -a " + bin + ".prev " + bin + ".new", "mv -f " + bin + ".new " + bin, "systemctl restart traefik"}
+			if got := f.ran[len(f.ran)-3:]; strings.Join(got, "\n") != strings.Join(want, "\n") {
+				t.Fatalf("rollback steps missing, ran:\n%s", strings.Join(f.ran, "\n"))
+			}
+			if version != "v3.8.0" {
+				t.Fatalf("the previous binary must be back, have %s", version)
+			}
+			if st.TraefikVersion == "v3.9.1" {
+				t.Fatal("state must not record the interrupted version")
+			}
+		})
+	}
+}
+
+func TestAdoptedTraefikHealthCheckFollowsThePing(t *testing.T) {
+	cases := []struct {
+		name     string
+		detected string
+		found    bool
+		stored   string
+		other    bool
+	}{
+		{"ping moved", "live", true, "dead", false},
+		{"ping turned off", "", true, "dead", false},
+		{"unit gone from detection", "", false, "dead", false},
+		{"unit runs another binary", "dead", true, "live", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeHost(t)
+			releases("v3.9.1", "v3.9.1", "v3.8.0")
+			var healthy atomic.Bool
+			healthy.Store(true)
+			live := pingServer(&healthy)
+			defer live.Close()
+			dead := appPort(t, 0)
+			urls := map[string]string{"live": live.URL + "/ping", "dead": "http://127.0.0.1:" + dead + "/ping", "": ""}
+			bin := "/usr/local/bin/traefik"
+			f.existing[bin] = true
+			version := "v3.8.0"
+			f.outputs = func(line string) (string, error) {
+				switch line {
+				case bin + " version":
+					return "Version: " + version, nil
+				case "systemctl is-active traefik":
+					return "active", nil
+				}
+				return "", errors.New("unexpected " + line)
+			}
+			f.onRun = func(line string) error {
+				if line == "mv -f "+bin+".new "+bin {
+					version = "v3.9.1"
+				}
+				return nil
+			}
+			detectTraefik = func(string) (*state.NativeTraefik, error) {
+				if !c.found {
+					return nil, state.ErrNotFound
+				}
+				found := bin
+				if c.other {
+					found = "/opt/other/traefik"
+				}
+				return &state.NativeTraefik{Binary: found, Unit: "traefik", PingURL: urls[c.detected], Adopted: true}, nil
+			}
+			st := agentBinaryState(t)
+			tr := &state.NativeTraefik{Binary: bin, Unit: "traefik", PingURL: urls[c.stored], Adopted: true}
+			in := &Installer{UI: ui.NewPlain(&bytes.Buffer{})}
+			if err := in.UpdateTraefikBinary(context.Background(), st, tr, false); err != nil {
+				t.Fatalf("update rolled back: %v", err)
+			}
+			if f.index("cp -a "+bin+".prev "+bin+".new") >= 0 {
+				t.Fatal("rolled back")
+			}
+			want := urls[c.stored]
+			if c.found && !c.other {
+				want = urls[c.detected]
+			}
+			if tr.PingURL != want {
+				t.Fatalf("stored ping %q, want %q", tr.PingURL, want)
+			}
+		})
+	}
+}
+
+func TestAgentUpdateNeverMovesBackwards(t *testing.T) {
+	cases := []struct {
+		name, running, latest string
+		force                 bool
+		installs, fails       string
+	}{
+		{"newer release", "1.16.0", "v1.16.1", false, "v1.16.1", ""},
+		{"same release", "1.16.1", "v1.16.1", false, "", ""},
+		{"older release", "1.17.0", "v1.16.1", false, "", ""},
+		{"unknown version", "", "v1.16.1", false, "", "does not report its version"},
+		{"forced", "1.17.0", "v1.16.1", true, "v1.16.1", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeHost(t)
+			releases(c.latest)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if c.running == "" {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				_, _ = w.Write([]byte(`{"ok":true,"version":"` + c.running + `"}`))
+			}))
+			defer srv.Close()
+			saved, savedU := downloadAsset, downloadAssetUnverified
+			t.Cleanup(func() { downloadAsset, downloadAssetUnverified = saved, savedU })
+			installed := ""
+			downloadAsset = func(_ context.Context, repo, version, asset, dest string, _ os.FileMode) error {
+				installed = version
+				return nil
+			}
+			st := agentBinaryState(t)
+			st.Answers.Agent.Port = strings.TrimPrefix(srv.URL[strings.LastIndex(srv.URL, ":"):], ":")
+			in := &Installer{UI: ui.NewPlain(&bytes.Buffer{}), Force: c.force}
+			updated, err := in.updateAgentBinary(context.Background(), st)
+			if c.fails != "" {
+				if err == nil || !strings.Contains(err.Error(), c.fails) {
+					t.Fatalf("want %q, got %v", c.fails, err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if installed != c.installs || updated != (c.installs != "") {
+				t.Fatalf("installed %q updated %v, want %q", installed, updated, c.installs)
+			}
+			if restarted := f.index("systemctl restart tma") >= 0; restarted != (c.installs != "") {
+				t.Fatalf("restart %v, ran %v", restarted, f.ran)
+			}
+		})
 	}
 }
 
