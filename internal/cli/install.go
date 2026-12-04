@@ -31,6 +31,7 @@ type installFlags struct {
 	dryRun     bool
 	yes        bool
 	channel    string
+	images     imageFlags
 }
 
 func newInstallCmd() *cobra.Command {
@@ -45,7 +46,11 @@ Non-interactive: --answers file.yml (see --dump-answers), secrets from env vars 
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir, _ := cmd.Flags().GetString("dir")
-			return handleAbort(runInstall(f, dir))
+			images, err := imageChange(cmd, f.images)
+			if err != nil {
+				return err
+			}
+			return handleAbort(runInstall(f, dir, images))
 		},
 	}
 	cmd.Flags().StringVar(&f.mode, "mode", "", "install mode ("+strings.Join(modeNames(), "|")+"|agent)")
@@ -58,6 +63,7 @@ Non-interactive: --answers file.yml (see --dump-answers), secrets from env vars 
 	cmd.Flags().BoolVarP(&f.yes, "yes", "y", false, "assume yes for confirmations and skip the firewall pause")
 	cmd.Flags().StringVar(&f.channel, "channel", "", "release channel: stable or beta (beta tracks the next release)")
 	_ = cmd.Flags().MarkHidden("channel")
+	addImageFlags(cmd, &f.images)
 	return cmd
 }
 
@@ -69,7 +75,7 @@ func modeNames() []string {
 	return names
 }
 
-func runInstall(f installFlags, dirFlag string) error {
+func runInstall(f installFlags, dirFlag string, images installer.ImageChange) error {
 	ctx, cancel := signalContext()
 	defer cancel()
 	u := ui.New()
@@ -102,9 +108,19 @@ func runInstall(f installFlags, dirFlag string) error {
 	if f.channel != "" {
 		a.Channel = f.channel
 	}
+	if images.Registry != nil {
+		a.Images.Registry = *images.Registry
+	}
+	if images.Tag != nil {
+		a.Images.Tag = *images.Tag
+	}
+	if err := a.ValidateImages(); err != nil {
+		return err
+	}
 	a.LoadSecretsFromEnv()
 	a.Finalize()
 	inst := newInstaller(u, f.yes)
+	inst.Images = images
 	if !f.dryRun {
 		if err := preflightTools(ctx, u, a, f.yes, interactive); err != nil {
 			return err
@@ -116,7 +132,12 @@ func runInstall(f installFlags, dirFlag string) error {
 			return err
 		}
 		if existing != nil {
+			lock, err := lockInstall(existing)
+			if err != nil {
+				return err
+			}
 			proceed, err := handleExisting(ctx, u, inst, existing, a, tty, interactive, f.yes, a.Mode.IsDocker())
+			lock.Unlock()
 			if err != nil || !proceed {
 				return err
 			}
@@ -150,13 +171,33 @@ func runInstall(f installFlags, dirFlag string) error {
 		return err
 	}
 	if existing != nil {
-		_, err := handleExisting(ctx, u, inst, existing, a, tty, interactive, f.yes, false)
+		lock, err := lockInstall(existing)
+		if err != nil {
+			return err
+		}
+		defer lock.Unlock()
+		_, err = handleExisting(ctx, u, inst, existing, a, tty, interactive, f.yes, false)
 		return err
 	}
 	if a.Deployment == answers.DeploymentExternal && a.Mode.HasTraefik() {
 		wizard.FirewallNotice(u, a, !f.yes && interactive, tty)
 	}
 	if err := sudoPreflight(ctx, u, a); err != nil {
+		return err
+	}
+	if err := inst.PrepareDir(ctx, a); err != nil {
+		return err
+	}
+	lock, err := state.LockFor(state.PathFor(a))
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+	if existing, err = existingInstall(a, u); err != nil {
+		return err
+	}
+	if existing != nil {
+		_, err := handleExisting(ctx, u, inst, existing, a, tty, interactive, f.yes, false)
 		return err
 	}
 	st, err := inst.Install(ctx, a, installer.Options{})

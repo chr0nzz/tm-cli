@@ -24,6 +24,7 @@ func init() {
 func newReconfigureCmd() *cobra.Command {
 	var section string
 	var yes bool
+	var imgFlags imageFlags
 	cmd := &cobra.Command{
 		Use:   "reconfigure",
 		Short: "Re-run the wizard with the current settings and apply the changes",
@@ -36,6 +37,18 @@ func newReconfigureCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			images, err := imageChange(cmd, imgFlags)
+			if err != nil {
+				return err
+			}
+			if err := checkImageMode(images, st.Mode); err != nil {
+				return err
+			}
+			lock, err := lockInstall(st)
+			if err != nil {
+				return err
+			}
+			defer lock.Unlock()
 			if !ui.Interactive() {
 				return errors.New("reconfigure needs a terminal")
 			}
@@ -43,12 +56,15 @@ func newReconfigureCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return handleAbort(runReconfigure(ctx, u, newInstaller(u, yes), st, section, tty))
+			inst := newInstaller(u, yes)
+			inst.Images = images
+			return handleAbort(runReconfigure(ctx, u, inst, st, section, tty))
 		},
 	}
 	cmd.Flags().StringVar(&section, "section", "", "open one section only (see tm reconfigure --list)")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "overwrite files modified outside tm without asking")
 	cmd.Flags().Bool("list", false, "list the sections for this install")
+	addImageFlags(cmd, &imgFlags)
 	cmd.PreRunE = func(cmd *cobra.Command, args []string) error {
 		list, _ := cmd.Flags().GetBool("list")
 		if !list {
@@ -87,6 +103,11 @@ func newAddCmd() *cobra.Command {
 			default:
 				return fmt.Errorf("unknown component %q (available: crowdsec)", args[0])
 			}
+			lock, err := lockInstall(st)
+			if err != nil {
+				return err
+			}
+			defer lock.Unlock()
 			if !ui.Interactive() {
 				return errors.New("add needs a terminal")
 			}

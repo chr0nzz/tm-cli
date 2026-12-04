@@ -25,6 +25,7 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 	if err := edit(a); err != nil {
 		return err
 	}
+	in.Images.apply(a)
 	a.Finalize()
 	if err := a.Validate(); err != nil {
 		return err
@@ -209,6 +210,11 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 				return err
 			}
 			if err := in.enableRestartWatcher(ctx, a); err != nil {
+				return err
+			}
+		}
+		if imageSourceChanged(&prev, a) {
+			if err := in.pullApp(ctx, st); err != nil {
 				return err
 			}
 		}

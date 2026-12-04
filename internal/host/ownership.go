@@ -126,6 +126,22 @@ func ReadRegular(path string) ([]byte, fs.FileMode, error) {
 }
 
 func CheckTrusted(path string, dir bool) error {
+	return checkTrusted(path, dir, -1)
+}
+
+func CheckTrustedLike(path, ref string) error {
+	fi, err := os.Lstat(ref)
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("%s has no owner", ref)
+	}
+	return checkTrusted(path, false, int64(st.Uid))
+}
+
+func checkTrusted(path string, dir bool, alsoUID int64) error {
 	fi, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -138,7 +154,7 @@ func CheckTrusted(path string, dir bool) error {
 		}
 		return fmt.Errorf("%s is not a regular %s", path, kind)
 	}
-	if st.Uid != 0 && int(st.Uid) != geteuid() {
+	if st.Uid != 0 && int(st.Uid) != geteuid() && int64(st.Uid) != alsoUID {
 		owner := "uid " + ID(st.Uid)
 		if acct, err := LookupAccountID(ID(st.Uid)); err == nil {
 			owner = acct.Name

@@ -51,6 +51,13 @@ func Privileged(ctx context.Context, name string, args ...string) *exec.Cmd {
 	return Command(ctx, "sudo", append([]string{name}, args...)...)
 }
 
+func PrivilegedQuery(ctx context.Context, name string, args ...string) *exec.Cmd {
+	if IsRoot() || !HasCommand("sudo") {
+		return Privileged(ctx, name, args...)
+	}
+	return Command(ctx, "sudo", append([]string{"-n", name}, args...)...)
+}
+
 func RunAs(ctx context.Context, user, name string, args ...string) *exec.Cmd {
 	cmd := runAs(ctx, user, name, args...)
 	cmd.WaitDelay = pipeWait
@@ -93,6 +100,7 @@ func runAs(ctx context.Context, user, name string, args ...string) *exec.Cmd {
 	}
 	cmd := Command(ctx, "sudo", append([]string{"-u", target}, run...)...)
 	cmd.Dir = "/"
+	cmd.Cancel = func() error { return stopBuild(cmd.Process.Pid, target) }
 	return cmd
 }
 

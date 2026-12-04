@@ -220,6 +220,7 @@ type Agent struct {
 type Answers struct {
 	Mode       Mode              `yaml:"mode"`
 	Channel    string            `yaml:"channel,omitempty"`
+	Images     Images            `yaml:"images,omitempty"`
 	Dir        string            `yaml:"dir,omitempty"`
 	Deployment string            `yaml:"deployment,omitempty"`
 	Domain     string            `yaml:"domain,omitempty"`
@@ -345,13 +346,6 @@ func (a *Answers) Clone() *Answers {
 		}
 	}
 	return &c
-}
-
-func (a *Answers) ImageTag() string {
-	if a.Channel == ChannelBeta {
-		return ChannelBeta
-	}
-	return "latest"
 }
 
 func (a *Answers) GitBranch() string {
@@ -612,6 +606,9 @@ func (a *Answers) Validate() error {
 		return fmt.Errorf("unknown mode %q (valid: %s)", a.Mode, joinModes())
 	}
 	if err := oneOf("channel", a.Channel, ChannelStable, ChannelBeta); err != nil {
+		return err
+	}
+	if err := a.ValidateImages(); err != nil {
 		return err
 	}
 	if a.Channel == ChannelBeta && a.Mode == ModeAgentBinary {
@@ -1397,6 +1394,11 @@ func (a Answers) MarshalYAML() (any, error) {
 	}
 	if a.Channel != "" && a.Channel != ChannelStable {
 		if err := add("channel", a.Channel); err != nil {
+			return nil, err
+		}
+	}
+	if a.Images.Custom() {
+		if err := add("images", a.Images); err != nil {
 			return nil, err
 		}
 	}
