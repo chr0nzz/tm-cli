@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -97,12 +98,15 @@ type release struct {
 
 func StableReleases(ctx context.Context, repo string) ([]string, error) {
 	url := fmt.Sprintf("%s/repos/%s/releases?per_page=100", APIURL, repo)
+	if err := requireHTTPS(url); err != nil {
+		return nil, err
+	}
 	req, err := newRequest(ctx, http.MethodGet, url)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	client := &http.Client{Timeout: timeout, Transport: transport()}
+	client := &http.Client{Timeout: timeout, Transport: transport(), CheckRedirect: httpsRedirects}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch %s: %w", url, err)
@@ -164,3 +168,29 @@ func lineLabel(v Version) string {
 }
 
 func (v Version) Label() string { return lineLabel(v) }
+
+var describeSuffix = regexp.MustCompile(`-[0-9]+-g[0-9a-f]+$`)
+
+func ParseBuild(s string) (Version, bool) {
+	s = strings.TrimSuffix(strings.TrimSpace(s), "-dirty")
+	if loc := describeSuffix.FindStringIndex(s); loc != nil {
+		s = s[:loc[0]]
+	}
+	v, ok := ParseVersion(s)
+	if !ok || !v.Exact() {
+		return Version{}, false
+	}
+	return v, true
+}
+
+func Newer(candidate, current string) (newer bool, known bool) {
+	cur, ok := ParseBuild(current)
+	if !ok {
+		return false, false
+	}
+	cand, ok := ParseVersion(candidate)
+	if !ok || !cand.Exact() {
+		return false, false
+	}
+	return CompareVersions(cand, cur) > 0, true
+}
