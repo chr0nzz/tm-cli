@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -652,6 +653,9 @@ func (a *Answers) Validate() error {
 	if a.CrowdSec.Mode == CrowdSecConnect && a.CrowdSec.LAPIURL == "" {
 		return fmt.Errorf("crowdsec.lapi_url is required")
 	}
+	if err := a.validateCrowdSecValues(); err != nil {
+		return err
+	}
 	if a.CrowdSec.BouncerPlugin {
 		if a.CrowdSec.Mode == CrowdSecNone {
 			return fmt.Errorf("crowdsec.bouncer_plugin needs crowdsec.mode install or connect: the bouncer has no local API to ask")
@@ -926,6 +930,8 @@ var (
 	unitNameRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@:_.-]*$`)
 	serviceNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@_.-]{0,250}$`)
 	strictPortRe  = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
+	machineIDRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	lapiURLRe     = regexp.MustCompile(`^https?://[A-Za-z0-9._~:/\[\]-]+$`)
 	legoRe        = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 	emailRe       = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
 	envNameRe     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -962,6 +968,38 @@ func absPath(field, value string) error {
 	}
 	if strings.Contains(value, ": ") || strings.Contains(value, "'") {
 		return fmt.Errorf("%s contains characters that are not allowed in a path here: %q", field, value)
+	}
+	return nil
+}
+
+func (a *Answers) validateCrowdSecValues() error {
+	if a.CrowdSec.Mode == CrowdSecNone {
+		return nil
+	}
+	if a.CrowdSec.LAPIURL != "" {
+		if err := lapiURL(a.CrowdSec.LAPIURL); err != nil {
+			return err
+		}
+	}
+	if a.CrowdSec.MachineID != "" && !machineIDRe.MatchString(a.CrowdSec.MachineID) {
+		return fmt.Errorf("crowdsec.machine_id must be 1 to 64 letters, digits, dots, dashes or underscores, starting with a letter or digit, got %q", a.CrowdSec.MachineID)
+	}
+	return nil
+}
+
+func lapiURL(value string) error {
+	bad := fmt.Errorf("crowdsec.lapi_url must be a single http or https URL like http://127.0.0.1:8080, got %q", value)
+	if len(value) > 2048 || !lapiURLRe.MatchString(value) {
+		return bad
+	}
+	u, err := url.Parse(value)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || strings.HasSuffix(u.Host, ":") {
+		return bad
+	}
+	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != p {
+			return bad
+		}
 	}
 	return nil
 }
