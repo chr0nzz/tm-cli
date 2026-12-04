@@ -511,6 +511,251 @@ func TestDockerTraefikKeepsItsMajorVersion(t *testing.T) {
 	}
 }
 
+func fakeSystemctl(t *testing.T) string {
+	t.Helper()
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	scripts := map[string]string{
+		"sudo":      "#!/bin/sh\nexec \"$@\"\n",
+		"systemctl": "#!/bin/sh\necho \"$*\" >> " + log + "\ncase \"$1\" in is-active) echo active ;; esac\n",
+	}
+	for name, body := range scripts {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return log
+}
+
+func TestRestartAndStatusIncludeAdoptedUnits(t *testing.T) {
+	cases := []struct {
+		name    string
+		mode    answers.Mode
+		adopt   bool
+		restart string
+		status  string
+	}{
+		{"tm-native with adopted units", answers.ModeTMNative, true, "restart traefik-manager,restart proxy,restart crowdsec", "proxy,crowdsec,traefik-manager"},
+		{"tm-native alone", answers.ModeTMNative, false, "restart traefik-manager", "traefik-manager"},
+		{"agent binary with adopted units", answers.ModeAgentBinary, true, "restart tma,restart proxy,restart crowdsec", "proxy,crowdsec,tma"},
+		{"full-native", answers.ModeFullNative, false, "restart traefik-manager,restart traefik", "traefik,traefik-manager"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			log := fakeSystemctl(t)
+			a := answers.Defaults(c.mode)
+			a.Finalize()
+			st := state.New(a, "test", "")
+			if c.adopt {
+				st.Traefik = &state.NativeTraefik{Binary: "/opt/traefik/traefik", Unit: "proxy", Adopted: true}
+				st.CrowdSec = &state.NativeCrowdSec{Unit: "crowdsec", Package: "crowdsec", Adopted: true}
+			}
+			in := quiet()
+			var names []string
+			for _, s := range in.Services(context.Background(), st) {
+				if !strings.Contains(s.Name, ".path") {
+					names = append(names, strings.TrimSuffix(s.Name, ".service"))
+				}
+			}
+			if got := strings.Join(names, ","); got != c.status {
+				t.Fatalf("status lists %q, want %q", got, c.status)
+			}
+			_ = os.Remove(log)
+			if err := in.Control(context.Background(), st, "restart", ""); err != nil {
+				t.Fatal(err)
+			}
+			data, _ := os.ReadFile(log)
+			if got := strings.ReplaceAll(strings.TrimSpace(string(data)), "\n", ","); got != c.restart {
+				t.Fatalf("restart ran %q, want %q", got, c.restart)
+			}
+		})
+	}
+}
+
+func TestRestartKeepsGoingAndJoinsErrors(t *testing.T) {
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	scripts := map[string]string{
+		"sudo":      "#!/bin/sh\nexec \"$@\"\n",
+		"systemctl": "#!/bin/sh\necho \"$*\" >> " + log + "\ncase \"$2\" in traefik-manager|crowdsec) exit 1 ;; esac\n",
+	}
+	for name, body := range scripts {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	a := answers.Defaults(answers.ModeTMNative)
+	a.Finalize()
+	st := state.New(a, "test", "")
+	st.Traefik = &state.NativeTraefik{Binary: "/opt/traefik/traefik", Unit: "proxy", Adopted: true}
+	st.CrowdSec = &state.NativeCrowdSec{Unit: "crowdsec", Package: "crowdsec", Adopted: true}
+	err := quiet().Control(context.Background(), st, "restart", "")
+	if err == nil {
+		t.Fatal("restart reported no error")
+	}
+	for _, unit := range []string{"traefik-manager", "crowdsec"} {
+		if !strings.Contains(err.Error(), unit) {
+			t.Fatalf("error %q does not name %s", err, unit)
+		}
+	}
+	if strings.Contains(err.Error(), "proxy") {
+		t.Fatalf("error %q names the unit that restarted", err)
+	}
+	data, _ := os.ReadFile(log)
+	if got := strings.ReplaceAll(strings.TrimSpace(string(data)), "\n", ","); got != "restart traefik-manager,restart proxy,restart crowdsec" {
+		t.Fatalf("restart ran %q", got)
+	}
+}
+
+func TestControlTargetsOnSystemd(t *testing.T) {
+	cases := []struct {
+		mode   answers.Mode
+		adopt  bool
+		action string
+		target string
+		want   string
+		err    string
+	}{
+		{answers.ModeTMNative, true, "restart", "tm", "restart traefik-manager", ""},
+		{answers.ModeTMNative, true, "restart", "app", "restart traefik-manager", ""},
+		{answers.ModeTMNative, true, "restart", "traefik-manager", "restart traefik-manager", ""},
+		{answers.ModeTMNative, true, "restart", "traefik", "restart proxy", ""},
+		{answers.ModeTMNative, true, "restart", "proxy", "restart proxy", ""},
+		{answers.ModeTMNative, true, "restart", "crowdsec", "restart crowdsec", ""},
+		{answers.ModeTMNative, true, "stop", "crowdsec.service", "stop crowdsec", ""},
+		{answers.ModeTMNative, true, "restart", "tma", "", "run tm restart tm"},
+		{answers.ModeTMNative, false, "restart", "traefik", "", "does not manage Traefik"},
+		{answers.ModeTMNative, false, "start", "crowdsec", "", "does not manage CrowdSec"},
+		{answers.ModeTMNative, true, "restart", "sshd", "", `unknown target "sshd"`},
+		{answers.ModeTMNative, true, "stop", "../sshd", "", "unknown target"},
+		{answers.ModeFullNative, false, "restart", "traefik", "restart traefik", ""},
+		{answers.ModeFullNative, false, "restart", "tm", "restart traefik-manager", ""},
+		{answers.ModeFullNative, false, "restart", "crowdsec", "", "does not manage CrowdSec"},
+		{answers.ModeAgentBinary, true, "restart", "tma", "restart tma", ""},
+		{answers.ModeAgentBinary, true, "restart", "app", "restart tma", ""},
+		{answers.ModeAgentBinary, true, "restart", "traefik", "restart proxy", ""},
+		{answers.ModeAgentBinary, true, "restart", "tm", "", "run tm restart tma"},
+		{answers.ModeAgentBinary, false, "restart", "traefik", "", "does not manage Traefik"},
+	}
+	for _, c := range cases {
+		t.Run(string(c.mode)+" "+c.action+" "+c.target, func(t *testing.T) {
+			log := fakeSystemctl(t)
+			a := answers.Defaults(c.mode)
+			a.Finalize()
+			st := state.New(a, "test", "")
+			if c.adopt {
+				st.Traefik = &state.NativeTraefik{Binary: "/opt/traefik/traefik", Unit: "proxy", Adopted: true}
+				st.CrowdSec = &state.NativeCrowdSec{Unit: "crowdsec", Package: "crowdsec", Adopted: true}
+			}
+			err := quiet().Control(context.Background(), st, c.action, c.target)
+			data, _ := os.ReadFile(log)
+			got := strings.TrimSpace(string(data))
+			if c.err != "" {
+				if err == nil || !strings.Contains(err.Error(), c.err) {
+					t.Fatalf("want error %q, got %v", c.err, err)
+				}
+				if got != "" {
+					t.Fatalf("refused target still ran %q", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != c.want {
+				t.Fatalf("ran %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func fakeCompose(t *testing.T, services string) (string, []string) {
+	t.Helper()
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	list := "printf '" + services + "'; exit 0"
+	if services == "FAIL" {
+		list = "echo broken >&2; exit 1"
+	}
+	script := "#!/bin/sh\nwhile [ \"$1\" != \"-f\" ]; do shift; done\nshift 2\nif [ \"$1 $2\" = \"config --services\" ]; then " + list + "; fi\necho \"$*\" >> " + log + "\n"
+	path := filepath.Join(bin, "compose")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return log, []string{path}
+}
+
+func TestControlTargetsOnDocker(t *testing.T) {
+	cases := []struct {
+		mode     answers.Mode
+		crowdsec bool
+		action   string
+		target   string
+		want     string
+		err      string
+		services string
+	}{
+		{answers.ModeFull, true, "restart", "", "restart", "", ""},
+		{answers.ModeFull, true, "restart", "tm", "restart traefik-manager", "", ""},
+		{answers.ModeFull, true, "restart", "app", "restart traefik-manager", "", ""},
+		{answers.ModeFull, true, "restart", "traefik-manager", "restart traefik-manager", "", ""},
+		{answers.ModeFull, true, "restart", "traefik", "restart traefik", "", ""},
+		{answers.ModeFull, true, "restart", "crowdsec", "restart crowdsec", "", ""},
+		{answers.ModeFull, true, "start", "crowdsec", "up -d crowdsec", "", ""},
+		{answers.ModeFull, true, "restart", "whoami", "restart whoami", "", ""},
+		{answers.ModeFull, true, "restart", "tma", "", "run tm restart tm", ""},
+		{answers.ModeFull, false, "restart", "crowdsec", "", "does not manage CrowdSec", ""},
+		{answers.ModeFull, true, "restart", "nope", "", `unknown target "nope"`, ""},
+		{answers.ModeTMDocker, false, "restart", "traefik", "", "does not manage Traefik", ""},
+		{answers.ModeTMDocker, false, "restart", "traefik", "restart traefik", "", "traefik\\ntraefik-manager\\n"},
+		{answers.ModeFull, true, "restart", "whoami", "", "list the compose services", "FAIL"},
+		{answers.ModeFull, true, "restart", "--help", "", "list the compose services", "FAIL"},
+		{answers.ModeAgentDocker, false, "restart", "tma", "restart traefik-manager-agent", "", ""},
+		{answers.ModeAgentDocker, false, "stop", "traefik-manager-agent", "stop traefik-manager-agent", "", ""},
+		{answers.ModeAgentDocker, false, "restart", "tm", "", "run tm restart tma", ""},
+		{answers.ModeAgentDocker, false, "restart", "traefik", "", "does not manage Traefik", ""},
+		{answers.ModeAgentDockerTraefik, false, "restart", "traefik", "restart traefik", "", ""},
+	}
+	for _, c := range cases {
+		t.Run(string(c.mode)+" "+c.action+" "+c.target, func(t *testing.T) {
+			a := answers.Defaults(c.mode)
+			if c.crowdsec {
+				a.CrowdSec.Mode = answers.CrowdSecInstall
+			}
+			a.Dir = t.TempDir()
+			a.Finalize()
+			st := state.New(a, "test", "")
+			services := c.services
+			if services == "" {
+				services = "traefik-manager\\nwhoami\\n"
+			}
+			log, compose := fakeCompose(t, services)
+			in := quiet()
+			in.Compose = compose
+			err := in.Control(context.Background(), st, c.action, c.target)
+			data, _ := os.ReadFile(log)
+			got := strings.TrimSpace(string(data))
+			if c.err != "" {
+				if err == nil || !strings.Contains(err.Error(), c.err) {
+					t.Fatalf("want error %q, got %v", c.err, err)
+				}
+				if got != "" {
+					t.Fatalf("refused target still ran %q", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != c.want {
+				t.Fatalf("ran %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 func TestDockerTraefikHoldWhenLookupsFail(t *testing.T) {
 	digest := "traefik@sha256:" + strings.Repeat("a", 64)
 	cases := []struct {

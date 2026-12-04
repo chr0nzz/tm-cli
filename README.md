@@ -47,10 +47,10 @@ curl -fsSL https://get-traefik.xyzlab.dev | bash -s -- --mode agent
 | Command | What it does |
 |---|---|
 | `tm install` | Runs the wizard and installs. On an existing install, offers update or reconfigure |
-| `tm status` | Mode, directory, Traefik and CrowdSec versions, services, URLs, health |
+| `tm status` | Mode, directory, Traefik and CrowdSec versions, services (with the Traefik and CrowdSec units tm manages), URLs, health |
 | `tm update [app\|traefik\|crowdsec]` | Updates the install and the Traefik and CrowdSec tm manages, then restarts. Skips the rebuild when nothing changed, `--force` does it anyway. See [Updating](#updating) |
 | `tm logs [service]` | Follows the logs (`--no-follow`, `-n <lines>`) |
-| `tm restart`, `tm start`, `tm stop` | Whole install, or one service |
+| `tm restart [target]`, `tm start [target]`, `tm stop [target]` | No target: the whole install. `tm restart` restarts the app, Traefik and CrowdSec tm manages (including adopted units), keeps going after a failure and reports every one that failed. Targets: `tm` (Traefik Manager), `tma` (agent), `traefik`, `crowdsec`, or a compose service name on Docker. Targets the install does not manage are refused |
 | `tm password` | Prints the temporary password from the logs |
 | `tm password reset` | Asks for a new password and sets it (`--random`, `--stdin`, `--disable-otp`) |
 | `tm reconfigure [--section <id>]` | Re-runs the wizard pre-filled, regenerates tm-owned files, restarts (`--list` shows the sections) |

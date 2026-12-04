@@ -175,7 +175,7 @@ func newLogsCmd() *cobra.Command {
 
 func newControlCmd(action, short string) *cobra.Command {
 	return &cobra.Command{
-		Use:   action + " [service]",
+		Use:   action + " [tm|tma|traefik|crowdsec|service]",
 		Short: short,
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -186,11 +186,11 @@ func newControlCmd(action, short string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			service := ""
+			target := ""
 			if len(args) == 1 {
-				service = args[0]
+				target = args[0]
 			}
-			return newInstaller(u, false).Control(ctx, st, action, service)
+			return newInstaller(u, false).Control(ctx, st, action, target)
 		},
 	}
 }

@@ -332,6 +332,17 @@ func TestSelfUpdateNeverMovesBackwards(t *testing.T) {
 	}
 }
 
+func TestControlTakesOneTargetAndNoAppOnlyFlag(t *testing.T) {
+	for _, action := range []string{"restart", "start", "stop"} {
+		if _, err := run(t, action, "--app-only"); err == nil || !strings.Contains(err.Error(), "unknown flag") {
+			t.Fatalf("%s accepted --app-only: %v", action, err)
+		}
+		if _, err := run(t, action, "traefik", "crowdsec"); err == nil || !strings.Contains(err.Error(), "at most 1 arg") {
+			t.Fatalf("%s accepted two targets: %v", action, err)
+		}
+	}
+}
+
 func lockTestInstall(t *testing.T) (string, *answers.Answers) {
 	t.Helper()
 	bin, dir := t.TempDir(), t.TempDir()
