@@ -149,7 +149,7 @@ func (in *Installer) adoptNative(st *state.State, opts UpdateOptions) error {
 			}
 			in.UI.Info("no native Traefik found to adopt: " + err.Error())
 		} else {
-			st.Traefik = t
+			st.AdoptTraefik(t)
 			check := "the unit staying active, no ping endpoint found"
 			if loopbackURL(t.PingURL) {
 				check = t.PingURL
@@ -198,11 +198,11 @@ func (in *Installer) applyPin(st *state.State, opts UpdateOptions) error {
 		in.UI.OK("Traefik pin removed, updates follow the newest release in the installed major version")
 		return nil
 	}
-	v, ok := ghrelease.ParseVersion(opts.Pin)
-	if !ok || !v.Stable() {
+	pin, ok := ghrelease.PinLabel(opts.Pin)
+	if !ok {
 		return fmt.Errorf("--pin %q is not a version: use v3, v3.8 or v3.8.1", opts.Pin)
 	}
-	t.Pin = v.Label()
+	t.Pin = pin
 	in.UI.OK("Traefik pinned to " + t.Pin)
 	return nil
 }

@@ -15,6 +15,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/chr0nzz/tm-cli/internal/answers"
+	"github.com/chr0nzz/tm-cli/internal/ghrelease"
 	"github.com/chr0nzz/tm-cli/internal/host"
 )
 
@@ -54,6 +55,7 @@ type State struct {
 	Dir            string            `yaml:"dir"`
 	OwnedFiles     map[string]string `yaml:"owned_files"`
 	Traefik        *NativeTraefik    `yaml:"native_traefik,omitempty"`
+	TraefikPin     string            `yaml:"traefik_pin,omitempty"`
 	CrowdSec       *NativeCrowdSec   `yaml:"native_crowdsec,omitempty"`
 	Answers        answers.Answers   `yaml:"answers"`
 	Path           string            `yaml:"-"`
@@ -131,13 +133,24 @@ func Load(path string) (*State, error) {
 		}
 		s.Answers.Dir = s.Dir
 	}
+	pin, pinOK := ghrelease.PinLabel(s.TraefikPin)
+	s.TraefikPin = ""
 	if s.Traefik != nil {
 		if err := s.Traefik.Check(); err != nil {
-			warn(fmt.Sprintf("%s: %v: tm ignores this Traefik record, run tm update traefik --adopt to record it again", path, err))
+			note := ""
+			if p, ok := ghrelease.PinLabel(s.Traefik.Pin); ok {
+				s.TraefikPin = p
+				note = ", pin " + p + " kept"
+			} else if s.Traefik.Pin != "" {
+				note = ", pin dropped"
+			}
+			warn(fmt.Sprintf("%s: %v: tm ignores this Traefik record%s, run tm update traefik --adopt to record it again", path, err, note))
 			s.Traefik = nil
 		} else {
 			s.Traefik.Binary = MergedUsrPath(s.Traefik.Binary)
 		}
+	} else if pinOK {
+		s.TraefikPin = pin
 	}
 	if s.CrowdSec != nil {
 		if err := s.CrowdSec.Check(); err != nil {
@@ -150,6 +163,14 @@ func Load(path string) (*State, error) {
 	}
 	s.Path = path
 	return &s, nil
+}
+
+func (s *State) AdoptTraefik(t *NativeTraefik) {
+	if t.Pin == "" {
+		t.Pin = s.TraefikPin
+	}
+	s.TraefikPin = ""
+	s.Traefik = t
 }
 
 func (s *State) Save() error {

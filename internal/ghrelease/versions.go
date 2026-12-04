@@ -164,3 +164,11 @@ func lineLabel(v Version) string {
 }
 
 func (v Version) Label() string { return lineLabel(v) }
+
+func PinLabel(s string) (string, bool) {
+	v, ok := ParseVersion(s)
+	if !ok || !v.Stable() {
+		return "", false
+	}
+	return v.Label(), true
+}

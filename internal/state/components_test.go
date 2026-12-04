@@ -274,3 +274,54 @@ func TestDetectAndLoadRecordTheUsrSpelling(t *testing.T) {
 		t.Fatalf("expected the loaded record at /usr/bin/traefik, got %+v %v", s, err)
 	}
 }
+
+func TestLoadKeepsTheValidPinOfAnIgnoredRecord(t *testing.T) {
+	isolate(t)
+	dir := t.TempDir()
+	base := "version: 1\nmode: tm-docker\ntm_version: 1.12.0\ndir: " + dir + "\nanswers:\n  mode: tm-docker\nnative_traefik:\n  binary: traefik\n  unit: traefik\n"
+	var warned []string
+	saved := warn
+	warn = func(msg string) { warned = append(warned, msg) }
+	t.Cleanup(func() { warn = saved })
+	for pin, want := range map[string]string{"v3.8": "v3.8", "3": "v3", "v3.8.1-rc1": "", "latest": "", "": ""} {
+		warned = nil
+		content := base
+		if pin != "" {
+			content += "  pin: '" + pin + "'\n"
+		}
+		p := writeTemp(t, dir, ".tm/state.yml", content)
+		s, err := Load(p)
+		if err != nil || s.Traefik != nil {
+			t.Fatalf("%q: %+v %v", pin, s, err)
+		}
+		if s.TraefikPin != want {
+			t.Errorf("%q: kept pin %q, want %q", pin, s.TraefikPin, want)
+		}
+		switch {
+		case want != "" && !strings.Contains(warned[0], "pin "+want+" kept"):
+			t.Errorf("%q: warning %q", pin, warned)
+		case want == "" && pin != "" && !strings.Contains(warned[0], "pin dropped"):
+			t.Errorf("%q: warning %q", pin, warned)
+		case pin == "" && strings.Contains(warned[0], "pin"):
+			t.Errorf("%q: warning %q", pin, warned)
+		}
+		if err := s.Save(); err != nil {
+			t.Fatal(err)
+		}
+		if s, err = Load(s.Path); err != nil || s.TraefikPin != want {
+			t.Fatalf("%q: the kept pin must survive a save: %+v %v", pin, s, err)
+		}
+		tr := &NativeTraefik{Binary: "/usr/bin/traefik", Unit: "traefik"}
+		s.AdoptTraefik(tr)
+		if tr.Pin != want || s.TraefikPin != "" || s.Traefik != tr {
+			t.Errorf("%q: adopted %+v, left %q", pin, tr, s.TraefikPin)
+		}
+		if err := s.Save(); err != nil {
+			t.Fatal(err)
+		}
+		again, err := Load(s.Path)
+		if err != nil || again.Traefik == nil || again.Traefik.Pin != want || again.TraefikPin != "" {
+			t.Errorf("%q: reloaded %+v %v", pin, again, err)
+		}
+	}
+}

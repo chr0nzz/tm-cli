@@ -554,7 +554,7 @@ func (in *Installer) recordNativeComponents(st *state.State) {
 		if t, err := detectTraefik(a.Restart.TraefikService); err != nil {
 			in.UI.Info("tm does not update Traefik on this install: " + err.Error())
 		} else {
-			st.Traefik = t
+			st.AdoptTraefik(t)
 			in.UI.OK(fmt.Sprintf("Traefik at %s (unit %s) recorded: tm update traefik updates it", t.Binary, t.Unit))
 		}
 	}
