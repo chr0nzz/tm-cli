@@ -86,6 +86,13 @@ package. A Traefik or CrowdSec that tm did not install is brought under tm with 
 			if err != nil {
 				return err
 			}
+			if !opts.Check || opts.Adopt || opts.Pin != "" || opts.Unpin {
+				lock, err := lockInstall(st)
+				if err != nil {
+					return err
+				}
+				defer lock.Unlock()
+			}
 			inst := newInstaller(u, false)
 			inst.Force = force
 			if channel != "" {
@@ -295,6 +302,11 @@ func newUninstallCmd() *cobra.Command {
 				}
 				return err
 			}
+			lock, err := lockInstall(st)
+			if err != nil {
+				return err
+			}
+			defer lock.Unlock()
 			where := installLocation(st)
 			what := "services and tm-owned files"
 			if purge {

@@ -70,6 +70,8 @@ Commands find the install from `--dir` or `TM_DIR`, then the current directory, 
 | `~/.config/tm/installs.yml`, `TM_REGISTRY` | The file belongs to you or root and only its owner can change it. Otherwise `tm` stops and asks for `--dir` |
 | `/etc/traefik-manager/tm-state.yml`, `/etc/traefik-manager-agent/tm-state.yml` | Your list of installs is empty. The same rules apply |
 
+`tm install`, `tm update`, `tm reconfigure`, `tm add` and `tm uninstall` create the install's state directory (`.tm`, `/etc/traefik-manager` or `/etc/traefik-manager-agent`) and lock `tm.lock` in it. The file is `0600` and belongs to root or the install owner: `tm` stops on a symbolic link or a file of another user. A second run stops and names the run that holds it. The lock goes away when that run exits, also after a crash. `tm update --check` takes no lock.
+
 `sudo tm` in a directory that belongs to your user needs `--dir`: `sudo tm update --dir ~/traefik-stack`. A `.tm/state.yml` is only used for the directory it is in: after moving an install, change `dir` in that file.
 
 ---
