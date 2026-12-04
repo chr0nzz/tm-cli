@@ -114,7 +114,7 @@ func SignalDir(a *answers.Answers) string {
 func newTMNativeView(a *answers.Answers, user string) tmNativeView {
 	restart := a.UsesRestart()
 	v := tmNativeView{
-		Image:       answers.ManagerImage + ":" + a.ImageTag(),
+		Image:       a.ManagerImageRef(),
 		User:        user,
 		HealthCheck: "curl -fsS http://" + a.ManagerHostPort() + "/ || exit 1",
 	}
