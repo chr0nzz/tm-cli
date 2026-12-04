@@ -3,10 +3,14 @@ package state
 import (
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/chr0nzz/tm-cli/internal/answers"
 )
 
 type NativeTraefik struct {
@@ -22,6 +26,58 @@ type NativeCrowdSec struct {
 	Unit    string `yaml:"unit"`
 	Package string `yaml:"package"`
 	Adopted bool   `yaml:"adopted,omitempty"`
+}
+
+func (t *NativeTraefik) Check() error {
+	if !answers.ValidServiceName(t.Unit) {
+		return fmt.Errorf("native_traefik.unit %q is not a service unit name", t.Unit)
+	}
+	if !filepath.IsAbs(t.Binary) || filepath.Clean(t.Binary) != t.Binary || filepath.Base(t.Binary) != "traefik" || strings.ContainsAny(t.Binary, "*?[\\\x00\n") {
+		return fmt.Errorf("native_traefik.binary %q must be an absolute path to a file named traefik", t.Binary)
+	}
+	return nil
+}
+
+var (
+	lstat    = os.Lstat
+	readlink = os.Readlink
+)
+
+var mergedUsrDirs = map[string]string{"/bin": "/usr/bin", "/sbin": "/usr/sbin"}
+
+func MergedUsrPath(bin string) string {
+	dir := filepath.Dir(bin)
+	usr, ok := mergedUsrDirs[dir]
+	if !ok {
+		return bin
+	}
+	fi, err := lstat(dir)
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		return bin
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid != 0 {
+		return bin
+	}
+	target, err := readlink(dir)
+	if err != nil {
+		return bin
+	}
+	target = strings.TrimSuffix(target, "/")
+	if target != strings.TrimPrefix(usr, "/") && target != usr {
+		return bin
+	}
+	return filepath.Join(usr, filepath.Base(bin))
+}
+
+func (c *NativeCrowdSec) Check() error {
+	if !answers.ValidServiceName(c.Unit) {
+		return fmt.Errorf("native_crowdsec.unit %q is not a service unit name", c.Unit)
+	}
+	if !answers.ValidServiceName(c.Package) {
+		return fmt.Errorf("native_crowdsec.package %q is not a package name", c.Package)
+	}
+	return nil
 }
 
 var unitDirs = []string{"/etc/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system"}
@@ -44,12 +100,23 @@ func findUnit(name string) (string, []byte, bool) {
 }
 
 func DetectNativeTraefik(unitName string) (*NativeTraefik, error) {
+	unitName = strings.TrimSuffix(unitName, ".service")
 	if unitName == "" {
 		unitName = "traefik"
 	}
+	if strings.ContainsAny(unitName, "/\x00") || strings.HasPrefix(unitName, ".") || strings.HasSuffix(unitName, "@") || !answers.ValidServiceName(unitName) {
+		return nil, fmt.Errorf("%q is not a unit name", unitName)
+	}
 	unitPath, data, ok := findUnit(unitName)
+	prefix, instance, template := strings.Cut(unitName, "@")
+	if !ok && template && instance != "" {
+		unitPath, data, ok = findUnit(prefix + "@")
+	}
 	if !ok {
 		return nil, fmt.Errorf("%w: no %s.service unit in %s", ErrNotFound, unitName, strings.Join(unitDirs, ", "))
+	}
+	if template {
+		data = []byte(strings.NewReplacer("%i", instance, "%I", instance).Replace(string(data)))
 	}
 	args := splitQuoted(parseUnit(data).first("ExecStart"))
 	if len(args) == 0 {
@@ -59,6 +126,7 @@ func DetectNativeTraefik(unitName string) (*NativeTraefik, error) {
 	if !filepath.IsAbs(bin) {
 		return nil, fmt.Errorf("%s starts %q, tm needs an absolute path to the Traefik binary", unitPath, bin)
 	}
+	bin = MergedUsrPath(filepath.Clean(bin))
 	if !exists(bin) {
 		return nil, fmt.Errorf("%s starts %s, which does not exist", unitPath, bin)
 	}
@@ -77,6 +145,9 @@ func DetectNativeTraefik(unitName string) (*NativeTraefik, error) {
 	}
 	t := &NativeTraefik{Binary: bin, Unit: unitName, ConfigFile: cfg, Adopted: true}
 	t.PingURL = pingURL(cfg, flags)
+	if err := t.Check(); err != nil {
+		return nil, fmt.Errorf("%s: %w", unitPath, err)
+	}
 	return t, nil
 }
 

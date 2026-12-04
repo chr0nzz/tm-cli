@@ -211,7 +211,18 @@ func (in *Installer) summaryTMDocker(a *answers.Answers) {
 		url = a.Scheme() + "://" + a.Hosts.Manager
 	}
 	u.Done("Setup complete!")
-	u.KVAccent("Traefik Manager", url)
+	if a.NativeTraefik() {
+		for _, l := range nativeTraefikURLs(a) {
+			u.KVAccent(l[0], l[1])
+		}
+		if a.Hosts.Manager == "" {
+			u.Info("Traefik Manager listens on 127.0.0.1 only: set hosts.manager to reach it through Traefik")
+		} else if a.Config.Layout == answers.LayoutSingle {
+			u.Info("the dynamic config is a single file, add a route to http://" + a.ManagerHostPort() + " for " + a.Hosts.Manager + " in Traefik Manager")
+		}
+	} else {
+		u.KVAccent("Traefik Manager", url)
+	}
 	u.Blank()
 	in.printPassword("docker logs traefik-manager")
 	u.KV("Install dir", ui.MutedStyle.Render(a.Dir))
@@ -291,4 +302,12 @@ func (in *Installer) summaryAgent(a *answers.Answers) {
 	u.Heading("Updating")
 	u.Code("tm update")
 	u.Blank()
+}
+
+func nativeTraefikURLs(a *answers.Answers) [][2]string {
+	var urls [][2]string
+	if a.Hosts.Manager != "" {
+		urls = append(urls, [2]string{"Traefik Manager", "https://" + a.Hosts.Manager})
+	}
+	return append(urls, [2]string{"Local (this server)", "http://" + a.ManagerHostPort()})
 }

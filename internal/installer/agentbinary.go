@@ -14,7 +14,7 @@ import (
 const agentUnit = "tma"
 
 func (in *Installer) installAgentBinary(ctx context.Context, a *answers.Answers, out *render.Output, st *state.State) error {
-	if err := in.downloadAgentBinary(ctx); err != nil {
+	if err := in.downloadAgentBinary(ctx, ""); err != nil {
 		return err
 	}
 	if err := in.installCrowdSecPackage(ctx, a); err != nil {
@@ -36,15 +36,25 @@ func (in *Installer) installAgentBinary(ctx context.Context, a *answers.Answers,
 	return nil
 }
 
-func (in *Installer) downloadAgentBinary(ctx context.Context) error {
+var (
+	downloadAsset           = ghrelease.Download
+	downloadAssetUnverified = ghrelease.DownloadAllowUnverified
+)
+
+func (in *Installer) downloadAgentBinary(ctx context.Context, version string) error {
 	arch, err := host.Arch()
 	if err != nil {
 		return err
 	}
+	if version == "" {
+		if version, err = latestRelease(ctx, ghrelease.AgentRepo); err != nil {
+			return fmt.Errorf("look up the latest agent release: %w", err)
+		}
+	}
 	asset := "tma-linux-" + arch
-	in.UI.Step("Downloading TMA binary")
+	in.UI.Step("Downloading TMA binary " + version)
 	if in.AllowUnverified {
-		verified, err := ghrelease.DownloadAllowUnverified(ctx, ghrelease.AgentRepo, "latest", asset, answers.AgentBinaryPath, 0o755)
+		verified, err := downloadAssetUnverified(ctx, ghrelease.AgentRepo, version, asset, answers.AgentBinaryPath, 0o755)
 		if err != nil {
 			return fmt.Errorf("download %s: %w", asset, err)
 		}
@@ -54,20 +64,34 @@ func (in *Installer) downloadAgentBinary(ctx context.Context) error {
 		}
 		return nil
 	}
-	if err := ghrelease.Download(ctx, ghrelease.AgentRepo, "latest", asset, answers.AgentBinaryPath, 0o755); err != nil {
+	if err := downloadAsset(ctx, ghrelease.AgentRepo, version, asset, answers.AgentBinaryPath, 0o755); err != nil {
 		return fmt.Errorf("download %s: %w (pass --allow-unverified to install it without a checksum)", asset, err)
 	}
 	in.UI.OK(asset + " installed to " + answers.AgentBinaryPath)
 	return nil
 }
 
-func (in *Installer) updateAgentBinary(ctx context.Context) error {
-	if err := in.downloadAgentBinary(ctx); err != nil {
-		return err
+func (in *Installer) updateAgentBinary(ctx context.Context, st *state.State) (bool, error) {
+	latest, err := latestRelease(ctx, ghrelease.AgentRepo)
+	if err != nil {
+		return false, fmt.Errorf("look up the latest agent release: %w", err)
 	}
-	if err := host.Systemctl(ctx, "restart", agentUnit); err != nil {
-		return err
+	installed := in.CheckHealth(ctx, st).Version
+	newer, known := ghrelease.Newer(latest, installed)
+	switch {
+	case in.Force:
+	case !known:
+		return false, fmt.Errorf("the running agent does not report its version, so tm does not replace it with %s: check tm status, or run tm update app --force to install %s anyway", latest, latest)
+	case !newer:
+		in.UI.OK("Agent " + installed + " is already the newest release")
+		return false, nil
+	}
+	if err := in.downloadAgentBinary(ctx, latest); err != nil {
+		return false, err
+	}
+	if err := systemctl(ctx, "restart", agentUnit); err != nil {
+		return false, err
 	}
 	in.UI.OK("Agent updated and restarted")
-	return nil
+	return true, nil
 }

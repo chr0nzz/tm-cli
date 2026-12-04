@@ -92,6 +92,14 @@ func inspectCompose(dir string) (*State, map[string]string, error) {
 	}
 	a := answers.Defaults(mode)
 	a.Channel = channel
+	for _, svc := range []*service{tm, agent} {
+		if svc == nil {
+			continue
+		}
+		if images, ok := answers.ImagesFromRef(svc.Image); ok {
+			a.Images = images
+		}
+	}
 	a.Dir = abs
 	ad := &adopter{c: c, a: a, secrets: map[string]string{}}
 	owned := map[string]string{composeFileName: Hash(data)}

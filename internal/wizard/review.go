@@ -111,11 +111,24 @@ func tmdValue(a *answers.Answers, id string) string {
 	case "general":
 		return a.Dir
 	case "network":
+		if a.Restart.TraefikSystemd {
+			return "host network, Traefik is a Linux service  api:" + a.Network.TraefikAPIPort
+		}
 		if a.Network.External {
 			return a.Network.Name + " (existing)"
 		}
 		return a.Network.Name + " (new)"
 	case "access":
+		if a.Restart.TraefikSystemd {
+			v := "127.0.0.1:" + a.Access.Port
+			if a.Hosts.Manager != "" {
+				v += "  route " + a.Hosts.Manager
+			}
+			if len(a.Access.Middlewares) > 0 {
+				v += "  middlewares " + strings.Join(a.Access.Middlewares, ",")
+			}
+			return v
+		}
 		if !a.Access.ViaTraefik {
 			return "host port :" + a.Access.Port
 		}
@@ -128,6 +141,12 @@ func tmdValue(a *answers.Answers, id string) string {
 		}
 		return v + "TLS:http"
 	case "config":
+		if a.Restart.TraefikSystemd {
+			if a.Config.Layout == answers.LayoutDirectory {
+				return layoutValue(a) + "  " + a.Config.Dir
+			}
+			return layoutValue(a) + "  " + a.Config.Path
+		}
 		return layoutValue(a)
 	case "mounts":
 		return mountsValue(a, "logs", "certs")
