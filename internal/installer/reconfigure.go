@@ -102,27 +102,9 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 			return ErrAborted
 		}
 	}
-	overwrite := map[string]bool{}
-	for _, f := range out.Files {
-		if f.CreateOnly || f.Fill || f.Untracked || f.Path == ".env" {
-			continue
-		}
-		full := resolvePath(st.Dir, f.Path)
-		if !askOverwrite(changed[f.Path], full) {
-			continue
-		}
-		ok, err := in.confirm(fmt.Sprintf("%s was modified outside tm since it was written. Overwrite it? (a backup is kept)", f.Path), false)
-		if err != nil {
-			return err
-		}
-		overwrite[f.Path] = ok
-		if ok {
-			if err := in.backup(a, full); err != nil {
-				return err
-			}
-		} else {
-			in.UI.Warn("keeping " + f.Path + " as is; run tm reconfigure again to apply the change later")
-		}
+	overwrite, err := in.confirmOverwrites(a, st.Dir, out.Files, changed)
+	if err != nil {
+		return err
 	}
 	if keep, asked := overwrite[composeName]; !asked || keep {
 		if err := in.ensureProxySupport(ctx, a, out); err != nil {
@@ -429,6 +411,35 @@ func putEnvLine(into map[string]string, line string, only map[string]bool) {
 		return
 	}
 	into[k] = strings.Trim(v, `"'`)
+}
+
+func (in *Installer) confirmOverwrites(a *answers.Answers, dir string, files []render.File, changed map[string]bool) (map[string]bool, error) {
+	overwrite := map[string]bool{}
+	for _, f := range files {
+		if f.CreateOnly || f.Fill || f.Untracked || f.Path == ".env" {
+			continue
+		}
+		full := resolvePath(dir, f.Path)
+		if !askOverwrite(changed[f.Path], full) {
+			if changed[f.Path] {
+				in.UI.Info(f.Path + " was missing, tm writes it again")
+			}
+			continue
+		}
+		ok, err := in.confirm(fmt.Sprintf("%s was modified outside tm since it was written. Overwrite it? (a backup is kept)", f.Path), false)
+		if err != nil {
+			return nil, err
+		}
+		overwrite[f.Path] = ok
+		if ok {
+			if err := in.backup(a, full); err != nil {
+				return nil, err
+			}
+		} else {
+			in.UI.Warn("keeping " + f.Path + " as is; run tm reconfigure again to apply the change later")
+		}
+	}
+	return overwrite, nil
 }
 
 func askOverwrite(changed bool, path string) bool {
