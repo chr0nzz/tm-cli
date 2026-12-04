@@ -135,6 +135,8 @@ func Load(path string) (*State, error) {
 		if err := s.Traefik.Check(); err != nil {
 			warn(fmt.Sprintf("%s: %v: tm ignores this Traefik record, run tm update traefik --adopt to record it again", path, err))
 			s.Traefik = nil
+		} else {
+			s.Traefik.Binary = MergedUsrPath(s.Traefik.Binary)
 		}
 	}
 	if s.CrowdSec != nil {
