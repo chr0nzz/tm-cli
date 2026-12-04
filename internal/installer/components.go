@@ -84,7 +84,7 @@ func unitActive(ctx context.Context, unit string) bool {
 
 func traefikRecord(st *state.State) *state.NativeTraefik {
 	if st.Traefik == nil && st.Mode == answers.ModeFullNative {
-		st.Traefik = &state.NativeTraefik{Binary: answers.TraefikBinaryPath, Unit: traefikUnit}
+		st.AdoptTraefik(&state.NativeTraefik{Binary: answers.TraefikBinaryPath, Unit: traefikUnit})
 	}
 	return st.Traefik
 }
