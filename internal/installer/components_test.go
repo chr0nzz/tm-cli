@@ -387,6 +387,11 @@ func TestFullNativeTraefikDefaultsToTheAPIPing(t *testing.T) {
 	if traefikRecord(agentBinaryState(t)) != nil {
 		t.Fatal("agent-binary has no Traefik until it is adopted")
 	}
+	st = state.New(a, "test", "")
+	st.TraefikPin = "v3.8"
+	if tr := traefikRecord(st); tr.Pin != "v3.8" || st.TraefikPin != "" {
+		t.Fatalf("full-native must keep the saved pin: %+v %q", tr, st.TraefikPin)
+	}
 }
 
 func TestUpdateCrowdSecPackageApt(t *testing.T) {
