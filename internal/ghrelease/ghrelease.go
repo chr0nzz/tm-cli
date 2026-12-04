@@ -6,6 +6,8 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -35,7 +37,29 @@ var (
 	BaseURL   = "https://github.com"
 
 	timeout = 60 * time.Second
+
+	maxDownload int64 = 512 << 20
+	maxSums     int64 = 1 << 20
+	maxMember   int64 = 1 << 30
+	tlsRoots    *x509.CertPool
 )
+
+var errInsecureURL = errors.New("tm only downloads over HTTPS")
+
+func requireHTTPS(raw string) error {
+	u, err := neturl.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return fmt.Errorf("%w, refusing %s", errInsecureURL, raw)
+	}
+	return nil
+}
+
+func httpsRedirects(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("too many redirects")
+	}
+	return requireHTTPS(req.URL.String())
+}
 
 func NormalizeVersion(v string) string {
 	v = strings.TrimSpace(v)
@@ -62,6 +86,7 @@ func transport() *http.Transport {
 		DialContext:           (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
 		TLSHandshakeTimeout:   30 * time.Second,
 		ResponseHeaderTimeout: timeout,
+		TLSClientConfig:       &tls.Config{RootCAs: tlsRoots, MinVersion: tls.VersionTLS12},
 	}
 }
 
@@ -84,6 +109,9 @@ func LatestVersion(ctx context.Context, repo string) (string, error) {
 		},
 	}
 	for hop := 0; hop < 5; hop++ {
+		if err := requireHTTPS(url); err != nil {
+			return "", err
+		}
 		req, err := newRequest(ctx, http.MethodHead, url)
 		if err != nil {
 			return "", err
@@ -147,7 +175,7 @@ func download(ctx context.Context, repo, version, asset, dest string, mode os.Fi
 	defer os.RemoveAll(tmpDir)
 	sumsPath := filepath.Join(tmpDir, SumsFile)
 	var sums []byte
-	if err := fetchToFile(ctx, AssetURL(repo, version, SumsFile), sumsPath); err != nil {
+	if err := fetchToFile(ctx, AssetURL(repo, version, SumsFile), sumsPath, maxSums); err != nil {
 		if !allowMissingSums || !errors.Is(err, errAssetNotFound) {
 			return false, err
 		}
@@ -161,7 +189,7 @@ func download(ctx context.Context, repo, version, asset, dest string, mode os.Fi
 		}
 	}
 	tmp := filepath.Join(tmpDir, asset)
-	if err := fetchToFile(ctx, AssetURL(repo, version, asset), tmp); err != nil {
+	if err := fetchToFile(ctx, AssetURL(repo, version, asset), tmp, maxDownload); err != nil {
 		return false, err
 	}
 	data, err := os.ReadFile(tmp)
@@ -182,10 +210,13 @@ func download(ctx context.Context, repo, version, asset, dest string, mode os.Fi
 	return true, nil
 }
 
-func fetchToFile(ctx context.Context, url, path string) error {
+func fetchToFile(ctx context.Context, url, path string, limit int64) error {
+	if err := requireHTTPS(url); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	client := &http.Client{Transport: transport()}
+	client := &http.Client{Transport: transport(), CheckRedirect: httpsRedirects}
 	req, err := newRequest(ctx, http.MethodGet, url)
 	if err != nil {
 		return err
@@ -201,18 +232,26 @@ func fetchToFile(ctx context.Context, url, path string) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("download %s: %s", url, resp.Status)
 	}
+	if resp.ContentLength > limit {
+		return fmt.Errorf("download %s: %d bytes is more than the %d tm accepts", url, resp.ContentLength, limit)
+	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
 	body := newIdleReader(resp.Body, timeout, cancel)
 	defer body.stop()
-	if _, err := io.Copy(f, body); err != nil {
+	n, err := io.Copy(f, io.LimitReader(body, limit+1))
+	if err != nil {
 		f.Close()
 		if body.stalled() {
 			return fmt.Errorf("download %s: stalled for %s", url, timeout)
 		}
 		return fmt.Errorf("download %s: %w", url, err)
+	}
+	if n > limit {
+		f.Close()
+		return fmt.Errorf("download %s: more than the %d bytes tm accepts", url, limit)
 	}
 	return f.Close()
 }
@@ -305,7 +344,7 @@ func FetchTraefikBinary(ctx context.Context, version, arch string) ([]byte, erro
 	}
 	defer os.RemoveAll(tmpDir)
 	sumsPath := filepath.Join(tmpDir, TraefikChecksums(version))
-	if err := fetchToFile(ctx, AssetURL(TraefikRepo, version, TraefikChecksums(version)), sumsPath); err != nil {
+	if err := fetchToFile(ctx, AssetURL(TraefikRepo, version, TraefikChecksums(version)), sumsPath, maxSums); err != nil {
 		return nil, err
 	}
 	sums, err := os.ReadFile(sumsPath)
@@ -316,7 +355,7 @@ func FetchTraefikBinary(ctx context.Context, version, arch string) ([]byte, erro
 		return nil, err
 	}
 	tarPath := filepath.Join(tmpDir, asset)
-	if err := fetchToFile(ctx, AssetURL(TraefikRepo, version, asset), tarPath); err != nil {
+	if err := fetchToFile(ctx, AssetURL(TraefikRepo, version, asset), tarPath, maxDownload); err != nil {
 		return nil, err
 	}
 	data, err := os.ReadFile(tarPath)
@@ -354,7 +393,10 @@ func extractTarMember(data []byte, name string) ([]byte, error) {
 		if strings.TrimPrefix(path.Clean(hdr.Name), "./") != name {
 			continue
 		}
-		member, err := io.ReadAll(tr)
+		if hdr.Size > maxMember {
+			return nil, fmt.Errorf("%s in the archive is %d bytes, more than the %d tm accepts", name, hdr.Size, maxMember)
+		}
+		member, err := io.ReadAll(io.LimitReader(tr, maxMember))
 		if err != nil {
 			return nil, fmt.Errorf("read %s from tar: %w", name, err)
 		}

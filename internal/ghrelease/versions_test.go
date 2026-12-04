@@ -2,6 +2,7 @@ package ghrelease
 
 import (
 	"context"
+	"crypto/x509"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -59,7 +60,7 @@ func TestNewestInLine(t *testing.T) {
 }
 
 func TestStableReleasesSkipsDraftsAndPrereleases(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/traefik/traefik/releases" {
 			http.NotFound(w, r)
 			return
@@ -67,9 +68,11 @@ func TestStableReleasesSkipsDraftsAndPrereleases(t *testing.T) {
 		_, _ = w.Write([]byte(`[{"tag_name":"v3.11.0-rc1","prerelease":true},{"tag_name":"v3.10.2"},{"tag_name":"v3.10.3","draft":true},{"tag_name":"v2.11.30"}]`))
 	}))
 	defer srv.Close()
-	saved := APIURL
+	saved, roots := APIURL, tlsRoots
 	APIURL = srv.URL
-	t.Cleanup(func() { APIURL = saved })
+	tlsRoots = x509.NewCertPool()
+	tlsRoots.AddCert(srv.Certificate())
+	t.Cleanup(func() { APIURL, tlsRoots = saved, roots })
 	line, _ := ParseVersion("v3")
 	got, err := LatestInLine(context.Background(), TraefikRepo, line)
 	if err != nil || got != "v3.10.2" {
