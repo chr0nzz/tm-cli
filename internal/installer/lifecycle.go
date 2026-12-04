@@ -336,7 +336,7 @@ func (in *Installer) SwitchImages(ctx context.Context, st *state.State, c ImageC
 		return nil
 	}
 	a.Finalize()
-	if err := a.Validate(); err != nil {
+	if err := validateFor(a); err != nil {
 		return err
 	}
 	if st.Mode.IsSystemd() {
