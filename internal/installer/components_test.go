@@ -679,3 +679,55 @@ func TestAdoptedTraefikHealthCheckFollowsThePing(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentUpdateNeverMovesBackwards(t *testing.T) {
+	cases := []struct {
+		name, running, latest string
+		force                 bool
+		installs, fails       string
+	}{
+		{"newer release", "1.16.0", "v1.16.1", false, "v1.16.1", ""},
+		{"same release", "1.16.1", "v1.16.1", false, "", ""},
+		{"older release", "1.17.0", "v1.16.1", false, "", ""},
+		{"unknown version", "", "v1.16.1", false, "", "does not report its version"},
+		{"forced", "1.17.0", "v1.16.1", true, "v1.16.1", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeHost(t)
+			releases(c.latest)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if c.running == "" {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				_, _ = w.Write([]byte(`{"ok":true,"version":"` + c.running + `"}`))
+			}))
+			defer srv.Close()
+			saved, savedU := downloadAsset, downloadAssetUnverified
+			t.Cleanup(func() { downloadAsset, downloadAssetUnverified = saved, savedU })
+			installed := ""
+			downloadAsset = func(_ context.Context, repo, version, asset, dest string, _ os.FileMode) error {
+				installed = version
+				return nil
+			}
+			st := agentBinaryState(t)
+			st.Answers.Agent.Port = strings.TrimPrefix(srv.URL[strings.LastIndex(srv.URL, ":"):], ":")
+			in := &Installer{UI: ui.NewPlain(&bytes.Buffer{}), Force: c.force}
+			updated, err := in.updateAgentBinary(context.Background(), st)
+			if c.fails != "" {
+				if err == nil || !strings.Contains(err.Error(), c.fails) {
+					t.Fatalf("want %q, got %v", c.fails, err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if installed != c.installs || updated != (c.installs != "") {
+				t.Fatalf("installed %q updated %v, want %q", installed, updated, c.installs)
+			}
+			if restarted := f.index("systemctl restart tma") >= 0; restarted != (c.installs != "") {
+				t.Fatalf("restart %v, ran %v", restarted, f.ran)
+			}
+		})
+	}
+}

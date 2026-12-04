@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -77,5 +78,55 @@ func TestStableReleasesSkipsDraftsAndPrereleases(t *testing.T) {
 	line, _ = ParseVersion("v4")
 	if _, err := LatestInLine(context.Background(), TraefikRepo, line); err == nil {
 		t.Fatal("no v4 release should be an error")
+	}
+}
+
+func TestParseBuild(t *testing.T) {
+	cases := map[string]string{
+		"1.16.1":                       "1.16.1",
+		"v1.16.1":                      "1.16.1",
+		"1.16.1-dirty":                 "1.16.1",
+		"1.16.1-3-gabc1234":            "1.16.1",
+		"v1.16.1-12-g0123456789-dirty": "1.16.1",
+		"1.16.2-beta.1-3-gabc1234":     "1.16.2-beta.1",
+		"1.16":                         "",
+		"1":                            "",
+		"dev":                          "",
+		"abc1234":                      "",
+		"":                             "",
+	}
+	for in, want := range cases {
+		v, ok := ParseBuild(in)
+		if want == "" {
+			if ok {
+				t.Errorf("%q: parsed as %s, want not a build version", in, v)
+			}
+			continue
+		}
+		if !ok || strings.TrimPrefix(v.String(), "v") != want {
+			t.Errorf("%q: got %s %v, want %s", in, v, ok, want)
+		}
+	}
+}
+
+func TestNewer(t *testing.T) {
+	cases := []struct {
+		candidate, current string
+		newer, known       bool
+	}{
+		{"v1.16.2", "1.16.1", true, true},
+		{"v1.16.1", "1.16.1", false, true},
+		{"v1.16.1", "1.16.1-dirty", false, true},
+		{"v1.16.1", "1.16.1-4-gabc1234", false, true},
+		{"v1.16.0", "1.16.1", false, true},
+		{"v1.16.2", "dev", false, false},
+		{"v1.16", "1.16.1", false, false},
+		{"v1.16.2", "1.16", false, false},
+	}
+	for _, c := range cases {
+		newer, known := Newer(c.candidate, c.current)
+		if newer != c.newer || known != c.known {
+			t.Errorf("Newer(%q, %q) = %v %v, want %v %v", c.candidate, c.current, newer, known, c.newer, c.known)
+		}
 	}
 }

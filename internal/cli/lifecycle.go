@@ -122,7 +122,7 @@ package. A Traefik or CrowdSec that tm did not install is brought under tm with 
 		},
 	}
 	cmd.Flags().StringVar(&channel, "channel", "", "switch release channel: stable or beta")
-	cmd.Flags().BoolVar(&force, "force", false, "reinstall dependencies and rebuild assets even when nothing changed")
+	cmd.Flags().BoolVar(&force, "force", false, "reinstall dependencies and rebuild assets even when nothing changed, or install the latest agent release even when it is not newer")
 	cmd.Flags().BoolVar(&opts.Check, "check", false, "show installed and latest versions, change nothing")
 	cmd.Flags().BoolVar(&opts.Major, "major", false, "allow Traefik to move to a new major version")
 	cmd.Flags().StringVar(&opts.Pin, "pin", "", "keep Traefik on this version or line (v3, v3.8 or v3.8.1)")
