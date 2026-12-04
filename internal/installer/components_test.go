@@ -27,6 +27,18 @@ type fakeHost struct {
 	onRun    func(args string) error
 	written  map[string][]byte
 	existing map[string]bool
+	ctxAware bool
+}
+
+func contextDone(cmd *exec.Cmd) error {
+	probe := *cmd
+	probe.Err = nil
+	probe.Path = "/nonexistent/tm-test-probe"
+	probe.Stdin, probe.Stdout, probe.Stderr = nil, nil, nil
+	if err := probe.Start(); errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return nil
 }
 
 func cmdline(cmd *exec.Cmd) string {
@@ -43,6 +55,12 @@ func newFakeHost(t *testing.T) *fakeHost {
 	saved := []any{runCmd, outputCmd, hasCommand, pathExists, writeBinary, hostArch, packageManager, latestRelease, lineRelease, fetchTraefik, detectTraefik, detectCrowdSec, traefikReadyTimeout, traefikSettle, crowdsecReadyTimeout}
 	runCmd = func(cmd *exec.Cmd) error {
 		line := cmdline(cmd)
+		if f.ctxAware {
+			if err := contextDone(cmd); err != nil {
+				f.ran = append(f.ran, "cancelled "+line)
+				return err
+			}
+		}
 		f.ran = append(f.ran, line)
 		if f.onRun != nil {
 			return f.onRun(line)
@@ -226,6 +244,7 @@ func TestUpdateTraefikBinaryRollsBackWhenPingFails(t *testing.T) {
 	f := newFakeHost(t)
 	releases("v3.9.1", "v3.9.1", "v3.8.0")
 	var healthy atomic.Bool
+	healthy.Store(true)
 	srv := pingServer(&healthy)
 	defer srv.Close()
 	bin := "/usr/local/bin/traefik"
@@ -517,6 +536,147 @@ func TestCrowdSecReportFromAptPolicy(t *testing.T) {
 	r := crowdsecReport(context.Background(), &state.NativeCrowdSec{Unit: "crowdsec", Package: "crowdsec"}, "")
 	if r.Installed != "v1.6.3" || r.Latest != "1.6.4" || !r.Available {
 		t.Fatalf("report %+v", r)
+	}
+}
+
+func TestUpdateTraefikBinaryRollsBackAfterAnInterrupt(t *testing.T) {
+	for _, at := range []string{"swap", "health"} {
+		t.Run(at, func(t *testing.T) {
+			f := newFakeHost(t)
+			f.ctxAware = true
+			traefikReadyTimeout = 5 * time.Second
+			releases("v3.9.1", "v3.9.1", "v3.8.0")
+			var healthy atomic.Bool
+			healthy.Store(true)
+			srv := pingServer(&healthy)
+			defer srv.Close()
+			bin := "/usr/local/bin/traefik"
+			f.existing[bin] = true
+			version := "v3.8.0"
+			restarts := 0
+			restoring := false
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f.outputs = func(line string) (string, error) {
+				if line == bin+" version" {
+					return "Version: " + version, nil
+				}
+				return "", errors.New("no caps")
+			}
+			f.onRun = func(line string) error {
+				switch line {
+				case "cp -a " + bin + ".prev " + bin + ".new":
+					restoring = true
+				case "mv -f " + bin + ".new " + bin:
+					if !restoring {
+						version = "v3.9.1"
+						if at == "swap" {
+							cancel()
+						}
+					} else {
+						version = "v3.8.0"
+					}
+				case "systemctl restart traefik":
+					restarts++
+					healthy.Store(version == "v3.8.0")
+					if at == "health" && restarts == 1 {
+						go func() {
+							time.Sleep(50 * time.Millisecond)
+							cancel()
+						}()
+					}
+				}
+				return nil
+			}
+			st := agentBinaryState(t)
+			tr := &state.NativeTraefik{Binary: bin, Unit: "traefik", PingURL: srv.URL + "/ping", Adopted: true}
+			in := &Installer{UI: ui.NewPlain(&bytes.Buffer{})}
+			err := in.UpdateTraefikBinary(ctx, st, tr, false)
+			if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "previous binary was restored") {
+				t.Fatalf("expected a restored binary and the interruption, got %v\nran:\n%s", err, strings.Join(f.ran, "\n"))
+			}
+			want := []string{"cp -a " + bin + ".prev " + bin + ".new", "mv -f " + bin + ".new " + bin, "systemctl restart traefik"}
+			if got := f.ran[len(f.ran)-3:]; strings.Join(got, "\n") != strings.Join(want, "\n") {
+				t.Fatalf("rollback steps missing, ran:\n%s", strings.Join(f.ran, "\n"))
+			}
+			if version != "v3.8.0" {
+				t.Fatalf("the previous binary must be back, have %s", version)
+			}
+			if st.TraefikVersion == "v3.9.1" {
+				t.Fatal("state must not record the interrupted version")
+			}
+		})
+	}
+}
+
+func TestAdoptedTraefikHealthCheckFollowsThePing(t *testing.T) {
+	cases := []struct {
+		name     string
+		detected string
+		found    bool
+		stored   string
+		other    bool
+	}{
+		{"ping moved", "live", true, "dead", false},
+		{"ping turned off", "", true, "dead", false},
+		{"unit gone from detection", "", false, "dead", false},
+		{"unit runs another binary", "dead", true, "live", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeHost(t)
+			releases("v3.9.1", "v3.9.1", "v3.8.0")
+			var healthy atomic.Bool
+			healthy.Store(true)
+			live := pingServer(&healthy)
+			defer live.Close()
+			dead := appPort(t, 0)
+			urls := map[string]string{"live": live.URL + "/ping", "dead": "http://127.0.0.1:" + dead + "/ping", "": ""}
+			bin := "/usr/local/bin/traefik"
+			f.existing[bin] = true
+			version := "v3.8.0"
+			f.outputs = func(line string) (string, error) {
+				switch line {
+				case bin + " version":
+					return "Version: " + version, nil
+				case "systemctl is-active traefik":
+					return "active", nil
+				}
+				return "", errors.New("unexpected " + line)
+			}
+			f.onRun = func(line string) error {
+				if line == "mv -f "+bin+".new "+bin {
+					version = "v3.9.1"
+				}
+				return nil
+			}
+			detectTraefik = func(string) (*state.NativeTraefik, error) {
+				if !c.found {
+					return nil, state.ErrNotFound
+				}
+				found := bin
+				if c.other {
+					found = "/opt/other/traefik"
+				}
+				return &state.NativeTraefik{Binary: found, Unit: "traefik", PingURL: urls[c.detected], Adopted: true}, nil
+			}
+			st := agentBinaryState(t)
+			tr := &state.NativeTraefik{Binary: bin, Unit: "traefik", PingURL: urls[c.stored], Adopted: true}
+			in := &Installer{UI: ui.NewPlain(&bytes.Buffer{})}
+			if err := in.UpdateTraefikBinary(context.Background(), st, tr, false); err != nil {
+				t.Fatalf("update rolled back: %v", err)
+			}
+			if f.index("cp -a "+bin+".prev "+bin+".new") >= 0 {
+				t.Fatal("rolled back")
+			}
+			want := urls[c.stored]
+			if c.found && !c.other {
+				want = urls[c.detected]
+			}
+			if tr.PingURL != want {
+				t.Fatalf("stored ping %q, want %q", tr.PingURL, want)
+			}
+		})
 	}
 }
 
