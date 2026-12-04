@@ -1,6 +1,7 @@
 package installer
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -18,7 +19,9 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/chr0nzz/tm-cli/internal/answers"
+	"github.com/chr0nzz/tm-cli/internal/host"
 	"github.com/chr0nzz/tm-cli/internal/state"
+	"github.com/chr0nzz/tm-cli/internal/ui"
 )
 
 func savedState(t *testing.T, a *answers.Answers) *state.State {
@@ -318,8 +321,8 @@ func TestCheckUpdatedStopsOnInterrupt(t *testing.T) {
 	a.Native.Port = appPort(t, 0)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := quiet().checkUpdated(ctx, state.New(a, "test", ""), true, ""); err != nil {
-		t.Fatal(err)
+	if err := quiet().checkUpdated(ctx, state.New(a, "test", ""), true, ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("an interrupted wait must return the interruption, got %v", err)
 	}
 }
 
@@ -570,6 +573,93 @@ func TestRestartAndStatusIncludeAdoptedUnits(t *testing.T) {
 				t.Fatalf("restart ran %q, want %q", got, c.restart)
 			}
 		})
+	}
+}
+
+func TestPollingDockerCallsNeverPromptAndTimeOut(t *testing.T) {
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	for name, body := range map[string]string{
+		"sudo":   "#!/bin/sh\necho \"sudo $*\" >> " + log + "\n[ \"$1\" = -n ] && shift\nexec \"$@\"\n",
+		"docker": "#!/bin/sh\nexec sleep 30\n",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	saved := dockerCallTimeout
+	t.Cleanup(func() { dockerCallTimeout = saved; host.UseDockerSudo(false) })
+	dockerCallTimeout = 200 * time.Millisecond
+	host.UseDockerSudo(true)
+	a := dockerAnswers(t)
+	if err := os.WriteFile(filepath.Join(a.Dir, "docker-compose.yml"), []byte("services:\n  traefik-manager:\n    image: x/traefik-manager\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st := state.New(a, "test", "sudo docker compose")
+	in := quiet()
+	in.Compose = []string{"sudo", "docker", "compose"}
+	start := time.Now()
+	if _, err := in.appContainer(context.Background(), st, map[string]string{"traefik-manager": "x/traefik-manager"}); err == nil {
+		t.Fatal("a hung compose ps must fail")
+	}
+	if _, _, known := in.appState(context.Background(), st, "c1"); known {
+		t.Fatal("a hung inspect must read as unknown")
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("the calls took %s", time.Since(start))
+	}
+	data, _ := os.ReadFile(log)
+	if os.Geteuid() != 0 {
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			if !strings.HasPrefix(line, "sudo -n ") {
+				t.Fatalf("polling must use sudo -n, ran %q", line)
+			}
+		}
+		if strings.Count(string(data), "\n") != 2 {
+			t.Fatalf("want two sudo calls, got:\n%s", data)
+		}
+	}
+}
+
+func TestComposeServicePicksTheSameServiceEveryTime(t *testing.T) {
+	images := map[string]string{"zeta": "ghcr.io/chr0nzz/traefik-manager:latest", "alpha": "ghcr.io/chr0nzz/traefik-manager:beta", "mid": "ghcr.io/chr0nzz/traefik-manager:1"}
+	for i := 0; i < 50; i++ {
+		if svc, _ := composeService(images, "traefik-manager"); svc != "alpha" {
+			t.Fatalf("picked %s", svc)
+		}
+	}
+}
+
+func TestCheckAndStatusMentionAnUnfinishedBuild(t *testing.T) {
+	bin := t.TempDir()
+	for name, body := range map[string]string{
+		"sudo":      "#!/bin/sh\nexec \"$@\"\n",
+		"systemctl": "#!/bin/sh\necho active\n",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	newFakeHost(t)
+	for _, pending := range []bool{true, false} {
+		a := answers.Defaults(answers.ModeTMNative)
+		a.Native.Port = appPort(t, 0)
+		a.Finalize()
+		st := state.New(a, "test", "")
+		st.BuildPending = pending
+		var out bytes.Buffer
+		in := &Installer{UI: ui.NewPlain(&out)}
+		if err := in.UpdateComponents(context.Background(), st, UpdateOptions{Check: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.Status(context.Background(), st); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(out.String(), "build finished"); got != map[bool]int{true: 2, false: 0}[pending] {
+			t.Fatalf("pending %v: mentioned %d times:\n%s", pending, got, out.String())
+		}
 	}
 }
 

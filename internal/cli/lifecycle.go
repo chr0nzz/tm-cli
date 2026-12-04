@@ -101,6 +101,13 @@ package. A Traefik or CrowdSec that tm did not install is brought under tm with 
 				}
 			}
 			updateErr := updateComponents(inst, ctx, st, opts)
+			if errors.Is(updateErr, context.Canceled) {
+				if err := st.Save(); err != nil {
+					u.Warn("could not save tm state: " + err.Error())
+				}
+				u.Warn(updateErr.Error())
+				return handleAbort(updateErr)
+			}
 			if err := updateErr; err != nil && !errors.Is(err, installer.ErrAppDown) {
 				if opts.Adopt || opts.Pin != "" || opts.Unpin {
 					if serr := st.Save(); serr != nil {

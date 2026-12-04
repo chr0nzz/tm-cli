@@ -197,6 +197,7 @@ func (in *Installer) UpdateComponents(ctx context.Context, st *state.State, opts
 		return err
 	}
 	if opts.Check {
+		in.noteBuildPending(st)
 		in.PrintComponents(ctx, st, opts.Major)
 		return nil
 	}
@@ -239,7 +240,7 @@ func (in *Installer) UpdateComponents(ctx context.Context, st *state.State, opts
 	if opts.wants(ComponentApp) {
 		in.waitHealthy(ctx, st, 30*time.Second)
 	}
-	return nil
+	return interrupted(ctx)
 }
 
 func (in *Installer) unmanaged(component string, opts UpdateOptions) error {
@@ -622,9 +623,14 @@ func composeService(images map[string]string, component string) (string, string)
 	if img, ok := images[component]; ok {
 		return component, img
 	}
-	for name, img := range images {
-		if imageBase(img) == component {
-			return name, img
+	names := make([]string, 0, len(images))
+	for name := range images {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if imageBase(images[name]) == component {
+			return name, images[name]
 		}
 	}
 	return "", ""
@@ -701,15 +707,17 @@ func (in *Installer) updateDockerComponents(ctx context.Context, st *state.State
 		pull = append(pull, servicesExcept(images, held)...)
 	}
 	answered := false
-	var before string
-	var known error
 	if opts.wants(ComponentApp) {
 		answered = in.answersDirectly(ctx, st)
-		before, known = in.appContainer(ctx, st, images)
 	}
 	in.UI.Step("Pulling images")
 	if err := in.compose(ctx, st.Dir, pull...); err != nil {
 		return err
+	}
+	var before string
+	var known error
+	if opts.wants(ComponentApp) {
+		before, known = in.appContainer(ctx, st, images)
 	}
 	in.UI.Step("Recreating services")
 	if err := in.compose(ctx, st.Dir, up...); err != nil {
@@ -732,7 +740,7 @@ func (in *Installer) updateDockerComponents(ctx context.Context, st *state.State
 		}
 		in.waitHealthy(ctx, st, 30*time.Second)
 	}
-	return nil
+	return interrupted(ctx)
 }
 
 func servicesExcept(images map[string]string, skip string) []string {
