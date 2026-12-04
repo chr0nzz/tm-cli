@@ -50,7 +50,7 @@ func newTMView(a *answers.Answers) tmView {
 	single := a.Config.Layout == answers.LayoutSingle
 	install := a.CrowdSec.Mode == answers.CrowdSecInstall
 	v := tmView{
-		Image:       answers.ManagerImage + ":" + a.ImageTag(),
+		Image:       a.ManagerImageRef(),
 		Network:     a.Network.Name,
 		External:    a.Network.External,
 		SocketProxy: proxy,

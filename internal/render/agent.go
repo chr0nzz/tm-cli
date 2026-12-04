@@ -153,7 +153,7 @@ func renderAgentDocker(a *answers.Answers, plan BouncerPlan) (*Output, error) {
 	install := a.CrowdSec.Mode == answers.CrowdSecInstall
 	p := agentDockerPaths(a)
 	v := agentView{
-		Image:        answers.AgentImage + ":" + a.ImageTag(),
+		Image:        a.AgentImageRef(),
 		Port:         a.Agent.Port,
 		Env:          envLines(agentEnv(a, p, true), true),
 		NamedVolumes: agentNamedVolumes(a),
@@ -225,7 +225,7 @@ func renderAgentDockerTraefik(a *answers.Answers, plan BouncerPlan) (*Output, er
 	single := a.Config.Layout == answers.LayoutSingle
 	p := agentTraefikPaths(a)
 	v := agentTraefikView{
-		Image:           answers.AgentImage + ":" + a.ImageTag(),
+		Image:           a.AgentImageRef(),
 		Network:         a.Network.Name,
 		NetworkExternal: a.Network.External,
 		APIPort:         a.Network.TraefikAPIPort,

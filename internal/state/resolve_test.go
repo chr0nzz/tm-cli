@@ -443,7 +443,7 @@ func TestResolveReadsTheRecordedStateWithoutRegistry(t *testing.T) {
 	t.Chdir(t.TempDir())
 	record := func(st *State) {
 		st.Answers.Native.Port = "5055"
-		st.Traefik = &NativeTraefik{Pin: "v3.8"}
+		st.Traefik = &NativeTraefik{Binary: "/usr/local/bin/traefik", Unit: "traefik", Pin: "v3.8"}
 		st.Own("/etc/x", []byte("x"))
 	}
 	savedSystem(t, answers.ModeTMNative, record)

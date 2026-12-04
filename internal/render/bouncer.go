@@ -270,7 +270,13 @@ func Bouncer(a *answers.Answers, st Static) BouncerPlan {
 			p.MiddlewarePath = filepath.Join(a.Config.Dir, BouncerFileName)
 		}
 	case answers.ModeTMDocker:
-		if single {
+		if a.NativeTraefik() {
+			if single {
+				p.MiddlewarePath, p.Inline = a.Config.Path, true
+			} else {
+				p.MiddlewarePath, p.Fill = filepath.Join(a.Config.Dir, BouncerFileName), true
+			}
+		} else if single {
 			p.MiddlewarePath, p.Inline = "config/dynamic.yml", true
 		} else {
 			p.MiddlewarePath = "config/" + BouncerFileName

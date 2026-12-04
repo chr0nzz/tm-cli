@@ -570,3 +570,31 @@ func TestReviewShowsHTTP3(t *testing.T) {
 		t.Fatalf("HTTP/3 missing: %q", tlsValue(a))
 	}
 }
+
+func TestTMDockerNativeTraefikReview(t *testing.T) {
+	a := answers.Defaults(answers.ModeTMDocker)
+	a.Restart.TraefikSystemd = true
+	a.Hosts.Manager = "manager.example.test"
+	a.Access.Port = "5955"
+	a.Config = answers.Config{Layout: answers.LayoutDirectory, Dir: answers.NativeTraefikDynamicDir}
+	for id, want := range map[string]string{
+		"network": "host network",
+		"access":  "127.0.0.1:5955  route manager.example.test",
+		"config":  "Directory  /etc/traefik/dynamic",
+	} {
+		if got := tmdValue(a, id); !strings.Contains(got, want) {
+			t.Errorf("%s: got %q, want %q", id, got, want)
+		}
+	}
+}
+
+func TestTMDockerNativeTraefikReviewShowsMiddlewares(t *testing.T) {
+	a := answers.Defaults(answers.ModeTMDocker)
+	a.Restart.TraefikSystemd = true
+	a.Hosts.Manager = "manager.example.test"
+	a.Access.Port = "5955"
+	a.Access.Middlewares = []string{"tailnet-only@file", "headers"}
+	if got := tmdValue(a, "access"); !strings.Contains(got, "middlewares tailnet-only@file,headers") {
+		t.Fatalf("got %q", got)
+	}
+}

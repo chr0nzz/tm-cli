@@ -166,6 +166,12 @@ func (in *Installer) updateNative(ctx context.Context, st *state.State) (bool, e
 	return true, nil
 }
 
+func (in *Installer) noteBuildPending(st *state.State) {
+	if st.BuildPending && st.Mode.IsSystemd() {
+		in.UI.Warn("the last Traefik Manager update stopped before its build finished: tm update builds and restarts it")
+	}
+}
+
 func (in *Installer) setBuildPending(st *state.State, pending bool) {
 	if st.BuildPending == pending {
 		return

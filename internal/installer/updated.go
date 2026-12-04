@@ -15,10 +15,18 @@ import (
 var ErrAppDown = errors.New("the update is installed")
 
 var (
-	updateTimeout = 90 * time.Second
-	updateSettle  = 30 * time.Second
-	updatePoll    = time.Second
+	updateTimeout     = 90 * time.Second
+	updateSettle      = 30 * time.Second
+	updatePoll        = time.Second
+	dockerCallTimeout = 20 * time.Second
 )
+
+func interrupted(ctx context.Context) error {
+	if err := ctx.Err(); errors.Is(err, context.Canceled) {
+		return err
+	}
+	return nil
+}
 
 func appName(st *state.State) string {
 	if st.Mode.IsAgent() {
@@ -40,14 +48,18 @@ func (in *Installer) appContainer(ctx context.Context, st *state.State, images m
 	if svc == "" {
 		return "", errors.New("no " + appName(st) + " service in docker-compose.yml")
 	}
-	out, err := in.composeCmd(ctx, st.Dir, "ps", "-a", "-q", svc).Output()
+	ctx, cancel := context.WithTimeout(ctx, dockerCallTimeout)
+	defer cancel()
+	out, err := in.composeQuery(ctx, st.Dir, "ps", "-a", "-q", svc).Output()
 	return strings.TrimSpace(string(out)), err
 }
 
 func (in *Installer) appState(ctx context.Context, st *state.State, container string) (running bool, restarts string, known bool) {
 	if st.Mode.IsDocker() {
 		args := append([]string{"inspect", "--format", "{{.State.Status}} {{.RestartCount}}"}, strings.Fields(container)...)
-		out, err := host.DockerCommand(ctx, args...).Output()
+		ctx, cancel := context.WithTimeout(ctx, dockerCallTimeout)
+		defer cancel()
+		out, err := host.DockerQuery(ctx, args...).Output()
 		status, count, ok := strings.Cut(strings.TrimSpace(string(out)), " ")
 		if err != nil || !ok || strings.Contains(count, "\n") {
 			return false, "", false
@@ -99,7 +111,7 @@ func (in *Installer) checkUpdated(ctx context.Context, st *state.State, answered
 			return fmt.Errorf("%w, but %s does not answer (%s): check tm logs", ErrAppDown, appName(st), h.Err)
 		}
 		if !sleep(ctx, updatePoll) {
-			return nil
+			return interrupted(ctx)
 		}
 		if !announced {
 			announced = true

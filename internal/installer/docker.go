@@ -3,6 +3,7 @@ package installer
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -20,8 +21,23 @@ func (in *Installer) installDocker(ctx context.Context, a *answers.Answers, out 
 	if err := prepareDockerDir(ctx, a.Dir); err != nil {
 		return err
 	}
+	var created []string
+	if a.NativeTraefik() {
+		var err error
+		if created, err = in.prepareNativeTraefik(ctx, a); err != nil {
+			return err
+		}
+	}
 	if err := in.writeOutput(a, out, st, nil); err != nil {
 		return err
+	}
+	if a.NativeTraefik() {
+		if err := in.ownCreated(ctx, created); err != nil {
+			return err
+		}
+		if err := in.enableRestartWatcher(ctx, a); err != nil {
+			return err
+		}
 	}
 	in.UI.Step("Pulling images")
 	if err := in.compose(ctx, a.Dir, "pull"); err != nil {
@@ -32,6 +48,9 @@ func (in *Installer) installDocker(ctx context.Context, a *answers.Answers, out 
 		return err
 	}
 	in.UI.OK("Services started")
+	if a.NativeTraefik() {
+		in.recordNativeComponents(st)
+	}
 	if a.Mode == answers.ModeFull && a.CrowdSec.Mode == answers.CrowdSecInstall && a.CrowdSec.MachineID != "" {
 		in.registerCrowdSecMachine(ctx, a.CrowdSec.MachineID, a.Secrets[answers.SecretCrowdSecMachinePassword])
 	}
@@ -39,6 +58,13 @@ func (in *Installer) installDocker(ctx context.Context, a *answers.Answers, out 
 		in.TempPassword = in.fetchPasswordDocker(ctx)
 	}
 	return nil
+}
+
+func (in *Installer) PrepareDir(ctx context.Context, a *answers.Answers) error {
+	if !a.Mode.IsDocker() {
+		return nil
+	}
+	return prepareDockerDir(ctx, a.Dir)
 }
 
 func prepareDockerDir(ctx context.Context, dir string) error {
@@ -51,12 +77,44 @@ func prepareDockerDir(ctx context.Context, dir string) error {
 	return ensureOwned(ctx, dir, host.CurrentUser())
 }
 
+var composeOverrideNames = []string{"compose.override.yml", "compose.override.yaml", "docker-compose.override.yml", "docker-compose.override.yaml"}
+
+func composeOverride(dir string) (string, error) {
+	main := filepath.Join(dir, "docker-compose.yml")
+	for _, name := range composeOverrideNames {
+		p := filepath.Join(dir, name)
+		if _, err := os.Lstat(p); err != nil {
+			continue
+		}
+		if err := host.CheckTrustedLike(p, main); err != nil {
+			return "", fmt.Errorf("%w, so tm does not run docker compose with it: fix its owner and permissions, or remove it", err)
+		}
+		return p, nil
+	}
+	return "", nil
+}
+
 func (in *Installer) composeCmd(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	full := append([]string{}, in.Compose[1:]...)
 	full = append(full, "-f", filepath.Join(dir, "docker-compose.yml"))
+	override, err := composeOverride(dir)
+	if override != "" {
+		full = append(full, "-f", override)
+	}
 	full = append(full, args...)
 	cmd := host.Command(ctx, in.Compose[0], full...)
 	cmd.Dir = dir
+	if err != nil {
+		cmd.Err = err
+	}
+	return cmd
+}
+
+func (in *Installer) composeQuery(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	cmd := in.composeCmd(ctx, dir, args...)
+	if len(cmd.Args) > 0 && cmd.Args[0] == "sudo" {
+		cmd.Args = append([]string{"sudo", "-n"}, cmd.Args[1:]...)
+	}
 	return cmd
 }
 

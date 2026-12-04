@@ -233,7 +233,7 @@ func (in *Installer) checks(ctx context.Context, st *state.State) []Check {
 	}
 	if a.UsesRestart() && a.Restart.Method == answers.RestartPoisonPill {
 		switch {
-		case (st.Mode == answers.ModeTMNative || st.Mode == answers.ModeFullNative) && a.Restart.TraefikSystemd:
+		case (st.Mode == answers.ModeTMNative || st.Mode == answers.ModeFullNative || a.NativeTraefik()) && a.Restart.TraefikSystemd:
 			checks = append(checks, Check{Name: "traefik-restart.path active", Run: func(ctx context.Context) (bool, string) {
 				return host.ServiceActive(ctx, restartPathUnit), unitStatus(ctx, restartPathUnit)
 			}, Advice: "sudo systemctl enable --now traefik-restart.path"})
@@ -251,6 +251,9 @@ func (in *Installer) checks(ctx context.Context, st *state.State) []Check {
 				return false, "cannot verify an external traefik compose"
 			}, Advice: `healthcheck test: ["CMD-SHELL", "[ ! -f /signals/restart.sig ] || (rm /signals/restart.sig && kill -TERM 1)"]`})
 		}
+	}
+	if a.NativeTraefik() {
+		checks = append(checks, nativeTraefikChecks(a)...)
 	}
 	if st.Mode.IsDocker() && a.Restart.Method == answers.RestartProxy {
 		notice := &proxyNotice{}

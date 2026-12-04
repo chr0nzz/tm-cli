@@ -6,7 +6,9 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -86,11 +88,13 @@ func TestVerify(t *testing.T) {
 
 func useServer(t *testing.T, h http.Handler) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(h)
-	orig := BaseURL
+	srv := httptest.NewTLSServer(h)
+	orig, roots := BaseURL, tlsRoots
 	BaseURL = srv.URL
+	tlsRoots = x509.NewCertPool()
+	tlsRoots.AddCert(srv.Certificate())
 	t.Cleanup(func() {
-		BaseURL = orig
+		BaseURL, tlsRoots = orig, roots
 		srv.Close()
 	})
 	return srv
@@ -374,5 +378,89 @@ func TestFetchTraefikBinary(t *testing.T) {
 	_, err = FetchTraefikBinary(ctx, "v9.9.9", "amd64")
 	if err == nil || !strings.Contains(err.Error(), "asset not found") {
 		t.Fatalf("missing release error = %v", err)
+	}
+}
+
+func TestDownloadsStayOnHTTPS(t *testing.T) {
+	data := []byte("tm binary")
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, SumsFile) {
+			w.Write([]byte(sumOf(data) + "  tm-linux-amd64\n"))
+			return
+		}
+		w.Write(data)
+	}))
+	defer plain.Close()
+	useServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/releases/latest") {
+			w.Header().Set("Location", plain.URL+"/chr0nzz/tm-cli/releases/latest")
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, SumsFile) {
+			w.Write([]byte(sumOf(data) + "  tm-linux-amd64\n"))
+			return
+		}
+		http.Redirect(w, r, plain.URL+r.URL.Path, http.StatusFound)
+	}))
+	dest := filepath.Join(t.TempDir(), "tm")
+	err := Download(context.Background(), Repo, "v1.0.0", "tm-linux-amd64", dest, 0o755)
+	if !errors.Is(err, errInsecureURL) {
+		t.Fatalf("redirect to http: want a refusal, got %v", err)
+	}
+	if _, err := os.Stat(dest); err == nil {
+		t.Fatal("a file was written")
+	}
+	if _, err := LatestVersion(context.Background(), Repo); !errors.Is(err, errInsecureURL) {
+		t.Fatalf("latest lookup through http: want a refusal, got %v", err)
+	}
+	BaseURL = plain.URL
+	if err := Download(context.Background(), Repo, "v1.0.0", "tm-linux-amd64", dest, 0o755); !errors.Is(err, errInsecureURL) {
+		t.Fatalf("http base: want a refusal, got %v", err)
+	}
+	if _, err := LatestVersion(context.Background(), Repo); !errors.Is(err, errInsecureURL) {
+		t.Fatalf("http latest: want a refusal, got %v", err)
+	}
+	APIURL = plain.URL
+	t.Cleanup(func() { APIURL = "https://api.github.com" })
+	if _, err := StableReleases(context.Background(), TraefikRepo); !errors.Is(err, errInsecureURL) {
+		t.Fatalf("http api: want a refusal, got %v", err)
+	}
+}
+
+func TestDownloadsHaveASizeLimit(t *testing.T) {
+	data := []byte(strings.Repeat("x", 64))
+	saved := maxDownload
+	t.Cleanup(func() { maxDownload = saved })
+	maxDownload = 32
+	for _, chunked := range []bool{false, true} {
+		useServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, SumsFile) {
+				w.Write([]byte(sumOf(data) + "  tm-linux-amd64\n"))
+				return
+			}
+			if chunked {
+				w.Write(data[:8])
+				w.(http.Flusher).Flush()
+				w.Write(data[8:])
+				return
+			}
+			w.Write(data)
+		}))
+		dest := filepath.Join(t.TempDir(), "tm")
+		err := Download(context.Background(), Repo, "v1.0.0", "tm-linux-amd64", dest, 0o755)
+		if err == nil || !strings.Contains(err.Error(), "tm accepts") {
+			t.Fatalf("chunked %v: want a size refusal, got %v", chunked, err)
+		}
+		if _, err := os.Stat(dest); err == nil {
+			t.Fatalf("chunked %v: a file was written", chunked)
+		}
+	}
+	saved2 := maxMember
+	t.Cleanup(func() { maxMember = saved2 })
+	maxMember = 8
+	tarball := traefikTarball(t, map[string][]byte{"traefik": []byte("a much longer binary")})
+	if _, err := extractTarMember(tarball, "traefik"); err == nil || !strings.Contains(err.Error(), "tm accepts") {
+		t.Fatalf("oversized member: want a refusal, got %v", err)
 	}
 }
