@@ -3,6 +3,7 @@ package installer
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -51,12 +52,36 @@ func prepareDockerDir(ctx context.Context, dir string) error {
 	return ensureOwned(ctx, dir, host.CurrentUser())
 }
 
+var composeOverrideNames = []string{"compose.override.yml", "compose.override.yaml", "docker-compose.override.yml", "docker-compose.override.yaml"}
+
+func composeOverride(dir string) (string, error) {
+	main := filepath.Join(dir, "docker-compose.yml")
+	for _, name := range composeOverrideNames {
+		p := filepath.Join(dir, name)
+		if _, err := os.Lstat(p); err != nil {
+			continue
+		}
+		if err := host.CheckTrustedLike(p, main); err != nil {
+			return "", fmt.Errorf("%w, so tm does not run docker compose with it: fix its owner and permissions, or remove it", err)
+		}
+		return p, nil
+	}
+	return "", nil
+}
+
 func (in *Installer) composeCmd(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	full := append([]string{}, in.Compose[1:]...)
 	full = append(full, "-f", filepath.Join(dir, "docker-compose.yml"))
+	override, err := composeOverride(dir)
+	if override != "" {
+		full = append(full, "-f", override)
+	}
 	full = append(full, args...)
 	cmd := host.Command(ctx, in.Compose[0], full...)
 	cmd.Dir = dir
+	if err != nil {
+		cmd.Err = err
+	}
 	return cmd
 }
 
