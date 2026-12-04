@@ -25,6 +25,7 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 	if err := edit(a); err != nil {
 		return err
 	}
+	in.Images.apply(a)
 	a.Finalize()
 	if err := a.Validate(); err != nil {
 		return err
@@ -207,6 +208,11 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 		}
 		in.UI.OK("tma restarted")
 	default:
+		if imageSourceChanged(&prev, a) {
+			if err := in.pullApp(ctx, st); err != nil {
+				return err
+			}
+		}
 		in.UI.Step("Applying changes")
 		args := []string{"up", "-d"}
 		if len(foreign) == 0 {
