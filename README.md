@@ -58,7 +58,7 @@ curl -fsSL https://get-traefik.xyzlab.dev | bash -s -- --mode agent
 | `tm doctor` | Checks Docker, ports, DNS, `acme.json`, socket proxy settings, health endpoints, CrowdSec |
 | `tm uninstall` | Stops the services and removes the files tm wrote, keeping any you changed. `--purge` also removes configs, data and volumes. `--self` removes `tm` itself and leaves installs running |
 | `tm version` | Prints the version |
-| `tm self-update` | Updates `tm` itself (`--version` picks a release) |
+| `tm self-update` | Updates `tm` itself (`--version` picks a release). Never installs an older release, or replaces a development build, without `--force` |
 | `tm completion bash\|zsh\|fish` | Shell completion |
 
 Commands find the install from `--dir` or `TM_DIR`, then the current directory, then the installs `tm` already knows about.
@@ -69,6 +69,8 @@ Commands find the install from `--dir` or `TM_DIR`, then the current directory, 
 | Current directory | The directory, `.tm`, `.tm/state.yml` and `docker-compose.yml` belong to you or root, are not symbolic links, and only their owner can change them. Group write is accepted for the owner's private group. Otherwise `tm` stops and asks for `--dir` |
 | `~/.config/tm/installs.yml`, `TM_REGISTRY` | The file belongs to you or root and only its owner can change it. Otherwise `tm` stops and asks for `--dir` |
 | `/etc/traefik-manager/tm-state.yml`, `/etc/traefik-manager-agent/tm-state.yml` | Your list of installs is empty. The same rules apply |
+
+`tm install`, `tm update`, `tm reconfigure`, `tm add` and `tm uninstall` create the install's state directory (`.tm`, `/etc/traefik-manager` or `/etc/traefik-manager-agent`) and lock `tm.lock` in it. The file is `0600` and belongs to root or the install owner: `tm` stops on a symbolic link or a file of another user. A second run stops and names the run that holds it. The lock goes away when that run exits, also after a crash. `tm update --check` takes no lock.
 
 `sudo tm` in a directory that belongs to your user needs `--dir`: `sudo tm update --dir ~/traefik-stack`. A `.tm/state.yml` is only used for the directory it is in: after moving an install, change `dir` in that file.
 
@@ -173,11 +175,11 @@ tm install --dry-run --answers answers.yml --output ./out
 | Flag | What it does |
 |---|---|
 | `--adopt` | Records a native Traefik (systemd unit and binary) or CrowdSec that tm did not install, so tm updates it |
-| `--major` | Lets Traefik move to a new major version. Without it tm stays on the newest release of the installed major, and stops when it cannot read the installed version |
+| `--major` | Lets Traefik move to a new major version. Without it tm stays on the newest release of the installed major, and stops when it cannot read the installed version. On Docker, a `traefik:latest` image is not pulled when a new major version is out or the running version is unknown |
 | `--pin v3.8` | Keeps Traefik on a line (`v3`, `v3.8`) or an exact version (`v3.8.1`). `--unpin` removes it |
 | `--hub` | Also runs `cscli hub update` and `cscli hub upgrade` |
 
-A Traefik binary update verifies the release checksum, keeps the old binary as `traefik.prev` with its owner and file capabilities, swaps the binary atomically and restarts the unit. If `/ping` does not answer within 30 seconds (or the unit is not active, when Traefik has no ping endpoint), the previous binary is restored.
+A Traefik binary update verifies the release checksum, keeps the old binary as `traefik.prev` with its owner and file capabilities, swaps the binary atomically and restarts the unit. If `/ping` does not answer within 30 seconds (or the unit is not active, when Traefik has no ping endpoint), the previous binary is restored. For an adopted Traefik, tm reads the ping endpoint from its unit and static config again before each update, and checks the unit instead when the endpoint does not answer before the swap.
 
 `tm update` exits with an error when the app it just updated is not running, keeps restarting, or stopped answering on its own port. It waits up to 90 seconds, saves its state and prints the status first, and rolls nothing back: check `tm logs`. An app that runs but that tm cannot reach is not an error.
 
@@ -187,6 +189,10 @@ A Linux service update builds as the user that owns the install directory and ru
 |---|---|
 | Directory tm gives to the service user | Does not exist yet, or already belongs to that user. No symbolic links in the path, parent directories owned by root and not writable by others |
 | Existing install directory | Empty, or a checkout of the Traefik Manager repository |
+
+Every `docker compose` call also reads the first of `compose.override.yml`, `compose.override.yaml`, `docker-compose.override.yml` or `docker-compose.override.yaml` in the install directory, like a plain `docker compose up -d` does. The file must be a regular file owned by root, you or the owner of `docker-compose.yml`, and not writable by other users, or tm stops.
+
+An `agent-binary` app update installs the latest agent release only when it is newer than the version the running agent reports. When the agent does not answer, or with an older release, `tm update app --force` installs it anyway.
 
 A CrowdSec update upgrades only the `crowdsec` package (apt, dnf, yum, zypper), restarts it when the version changed and waits for `cscli lapi status`. On Arch, run `pacman -Syu` instead. A Docker image pinned to a tag in `docker-compose.yml` is pulled at that tag, and `tm update` says so.
 

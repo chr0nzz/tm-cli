@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -164,3 +165,29 @@ func lineLabel(v Version) string {
 }
 
 func (v Version) Label() string { return lineLabel(v) }
+
+var describeSuffix = regexp.MustCompile(`-[0-9]+-g[0-9a-f]+$`)
+
+func ParseBuild(s string) (Version, bool) {
+	s = strings.TrimSuffix(strings.TrimSpace(s), "-dirty")
+	if loc := describeSuffix.FindStringIndex(s); loc != nil {
+		s = s[:loc[0]]
+	}
+	v, ok := ParseVersion(s)
+	if !ok || !v.Exact() {
+		return Version{}, false
+	}
+	return v, true
+}
+
+func Newer(candidate, current string) (newer bool, known bool) {
+	cur, ok := ParseBuild(current)
+	if !ok {
+		return false, false
+	}
+	cand, ok := ParseVersion(candidate)
+	if !ok || !cand.Exact() {
+		return false, false
+	}
+	return CompareVersions(cand, cur) > 0, true
+}
