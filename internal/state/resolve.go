@@ -44,6 +44,17 @@ func (e *AmbiguousError) Error() string {
 
 func (e *AmbiguousError) Unwrap() error { return ErrAmbiguous }
 
+func (c Candidate) Selector() string {
+	if c.Dir != "" {
+		return c.Dir
+	}
+	parent := filepath.Dir(c.Path)
+	if filepath.Base(parent) == ".tm" {
+		return filepath.Dir(parent)
+	}
+	return parent
+}
+
 var errNothingHere = errors.New("nothing here")
 
 func Resolve(dirFlag string) (*State, error) {
@@ -58,6 +69,9 @@ func Resolve(dirFlag string) (*State, error) {
 		}
 		st, err := resolveDir(abs, false)
 		if errors.Is(err, errNothingHere) {
+			if p := systemStateIn(abs); p != "" {
+				return Load(p)
+			}
 			return nil, fmt.Errorf("%w in %s: expected .tm/state.yml or a docker-compose.yml with traefik-manager or traefik-manager-agent", ErrNotFound, abs)
 		}
 		return st, err
@@ -84,6 +98,9 @@ func Resolve(dirFlag string) (*State, error) {
 	}
 	switch len(paths) {
 	case 0:
+		if unitStateForgotten() {
+			return nil, fmt.Errorf("%w: run tm install or pass --dir", ErrNotFound)
+		}
 		if st, _, err := AdoptSystemd(); err == nil {
 			return st, nil
 		} else if !errors.Is(err, ErrNotFound) {
@@ -106,14 +123,37 @@ func Resolve(dirFlag string) (*State, error) {
 	return nil, ae
 }
 
+func systemStateIn(dir string) string {
+	for _, p := range []string{nativeStatePath, agentBinaryStatePath} {
+		if present(p) && sameDir(filepath.Dir(p), dir) {
+			return p
+		}
+	}
+	return ""
+}
+
+func unitStateForgotten() bool {
+	forgotten := forgottenSystemStates()
+	switch {
+	case exists(nativeUnitPath):
+		return forgotten[nativeStatePath]
+	case exists(agentUnitPath):
+		return forgotten[agentBinaryStatePath]
+	}
+	return false
+}
+
 func systemStates() []string {
+	forgotten := forgottenSystemStates()
 	var paths []string
 	if present(nativeStatePath) {
-		paths = append(paths, nativeStatePath)
+		if !forgotten[nativeStatePath] {
+			paths = append(paths, nativeStatePath)
+		}
 	} else if exists(nativeUnitPath) {
 		return nil
 	}
-	if present(agentBinaryStatePath) {
+	if present(agentBinaryStatePath) && !forgotten[agentBinaryStatePath] {
 		paths = append(paths, agentBinaryStatePath)
 	}
 	return paths
