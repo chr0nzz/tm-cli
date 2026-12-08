@@ -48,7 +48,11 @@ func (c Candidate) Selector() string {
 	if c.Dir != "" {
 		return c.Dir
 	}
-	return filepath.Dir(c.Path)
+	parent := filepath.Dir(c.Path)
+	if filepath.Base(parent) == ".tm" {
+		return filepath.Dir(parent)
+	}
+	return parent
 }
 
 var errNothingHere = errors.New("nothing here")

@@ -68,3 +68,28 @@ func TestResolveDirOfASystemState(t *testing.T) {
 		t.Fatalf("selector %q", got)
 	}
 }
+
+func TestSelectorOfUnreadableDockerState(t *testing.T) {
+	c := Candidate{Path: filepath.Join("/srv", "stack", ".tm", "state.yml"), Err: errors.New("bad")}
+	if got := c.Selector(); got != filepath.Join("/srv", "stack") {
+		t.Fatalf("selector %q", got)
+	}
+}
+
+func TestForgetDirOfSystemState(t *testing.T) {
+	unitSandbox(t)
+	t.Chdir(t.TempDir())
+	agent := savedSystem(t, answers.ModeAgentBinary, nil)
+	native := savedSystem(t, answers.ModeTMNative, nil)
+	gone, err := ForgetDir(filepath.Dir(agent.Path))
+	if err != nil || len(gone) != 1 || gone[0] != agent.Path {
+		t.Fatalf("forget the agent state directory: %v %v", gone, err)
+	}
+	st, err := Resolve("")
+	if err != nil || st.Path != native.Path {
+		t.Fatalf("expected the native install, got %+v %v", st, err)
+	}
+	if _, err := ForgetDir(t.TempDir()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+}

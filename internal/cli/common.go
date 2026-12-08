@@ -241,25 +241,16 @@ func newForgetCmd() *cobra.Command {
 			if dir == "" {
 				return errors.New("pass the install to forget: tm forget --dir <dir>")
 			}
-			st, err := state.Resolve(dir)
+			gone, err := state.ForgetDir(dir)
 			if err != nil {
 				return err
 			}
-			if st.Path == "" || !present(st.Path) {
-				return fmt.Errorf("%s has no tm state file, so there is nothing to forget", dir)
+			for _, p := range gone {
+				u.OK(fmt.Sprintf("tm no longer lists %s. To use it again, pass --dir %s. To remove it, run tm uninstall --dir %s", p, dir, dir))
 			}
-			if err := state.Forget(st.Path); err != nil {
-				return err
-			}
-			u.OK(fmt.Sprintf("tm no longer lists %s. To use it again, pass --dir %s. To remove it, run tm uninstall --dir %s", st.Path, dir, dir))
 			return nil
 		},
 	}
-}
-
-func present(p string) bool {
-	_, err := os.Lstat(p)
-	return err == nil
 }
 
 func lockInstall(st *state.State) (*state.Lock, error) {

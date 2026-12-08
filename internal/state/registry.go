@@ -160,3 +160,39 @@ func Forget(path string) error {
 	}
 	return writeRegistry(keep)
 }
+
+func ForgetDir(dir string) ([]string, error) {
+	abs := expandDir(dir)
+	paths, err := Registry()
+	if err != nil {
+		return nil, err
+	}
+	if len(paths) == 0 {
+		paths = systemStates()
+	}
+	keep := make([]string, 0, len(paths))
+	var gone []string
+	for _, p := range paths {
+		if recordsDir(p, abs) {
+			gone = append(gone, p)
+			continue
+		}
+		keep = append(keep, p)
+	}
+	if len(gone) == 0 {
+		return nil, fmt.Errorf("%w: no install in %s is in the list of known installs", ErrNotFound, abs)
+	}
+	return gone, writeRegistry(keep)
+}
+
+func recordsDir(p, dir string) bool {
+	parent := filepath.Dir(p)
+	if p == nativeStatePath || p == agentBinaryStatePath {
+		if sameDir(parent, dir) {
+			return true
+		}
+		st, err := Load(p)
+		return err == nil && st.Dir != "" && sameDir(st.Dir, dir)
+	}
+	return filepath.Base(p) == "state.yml" && filepath.Base(parent) == ".tm" && sameDir(filepath.Dir(parent), dir)
+}

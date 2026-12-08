@@ -156,3 +156,35 @@ func pipeStdout(t *testing.T) (func() string, *os.File) {
 		return b.String()
 	}, w
 }
+
+func TestForgetCommandUnreadableInstall(t *testing.T) {
+	a, b := twoInstalls(t)
+	if err := os.WriteFile(filepath.Join(a, ".tm", "state.yml"), []byte("version: 99\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if amb := ambiguous(t); amb.Candidates[0].Err == nil {
+		t.Fatalf("expected an unreadable candidate: %+v", amb.Candidates)
+	}
+	if _, err := run(t, "forget", "--dir", a); err != nil {
+		t.Fatalf("an unreadable install must be forgettable: %v", err)
+	}
+	st, err := state.Resolve("")
+	if err != nil || st.Dir != b {
+		t.Fatalf("expected only %s left, got %+v %v", b, st, err)
+	}
+}
+
+func TestForgetCommandThroughSymlink(t *testing.T) {
+	a, b := twoInstalls(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(a, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, "forget", link); err != nil {
+		t.Fatalf("forget through a symbolic link: %v", err)
+	}
+	st, err := state.Resolve("")
+	if err != nil || st.Dir != b {
+		t.Fatalf("expected only %s left, got %+v %v", b, st, err)
+	}
+}
