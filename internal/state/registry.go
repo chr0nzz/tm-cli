@@ -136,3 +136,27 @@ func Unregister(path string) error {
 	}
 	return writeRegistry(keep)
 }
+
+func Forget(path string) error {
+	path = expandDir(path)
+	paths, err := Registry()
+	if err != nil {
+		return err
+	}
+	if len(paths) == 0 {
+		paths = systemStates()
+	}
+	keep := make([]string, 0, len(paths))
+	found := false
+	for _, p := range paths {
+		if p == path {
+			found = true
+			continue
+		}
+		keep = append(keep, p)
+	}
+	if !found {
+		return fmt.Errorf("%w: %s is not in the list of known installs", ErrNotFound, path)
+	}
+	return writeRegistry(keep)
+}

@@ -44,6 +44,13 @@ func (e *AmbiguousError) Error() string {
 
 func (e *AmbiguousError) Unwrap() error { return ErrAmbiguous }
 
+func (c Candidate) Selector() string {
+	if c.Dir != "" {
+		return c.Dir
+	}
+	return filepath.Dir(c.Path)
+}
+
 var errNothingHere = errors.New("nothing here")
 
 func Resolve(dirFlag string) (*State, error) {
@@ -58,6 +65,9 @@ func Resolve(dirFlag string) (*State, error) {
 		}
 		st, err := resolveDir(abs, false)
 		if errors.Is(err, errNothingHere) {
+			if p := systemStateIn(abs); p != "" {
+				return Load(p)
+			}
 			return nil, fmt.Errorf("%w in %s: expected .tm/state.yml or a docker-compose.yml with traefik-manager or traefik-manager-agent", ErrNotFound, abs)
 		}
 		return st, err
@@ -104,6 +114,15 @@ func Resolve(dirFlag string) (*State, error) {
 		ae.Candidates = append(ae.Candidates, c)
 	}
 	return nil, ae
+}
+
+func systemStateIn(dir string) string {
+	for _, p := range []string{nativeStatePath, agentBinaryStatePath} {
+		if present(p) && sameDir(filepath.Dir(p), dir) {
+			return p
+		}
+	}
+	return ""
 }
 
 func systemStates() []string {

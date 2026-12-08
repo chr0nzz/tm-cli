@@ -57,6 +57,7 @@ curl -fsSL https://get-traefik.xyzlab.dev | bash -s -- --mode agent
 | `tm add crowdsec` | Adds CrowdSec to an existing install |
 | `tm doctor` | Checks Docker, ports, DNS, `acme.json`, socket proxy settings, health endpoints, CrowdSec |
 | `tm uninstall` | Stops the services and removes the files tm wrote, keeping any you changed. `--purge` also removes configs, data and volumes. `--self` removes `tm` itself and leaves installs running |
+| `tm forget [dir]` | Removes an install from the list `tm` knows about. Its files and services stay. Pass `--dir` later to use it again |
 | `tm version` | Prints the version |
 | `tm self-update` | Updates `tm` itself (`--version` picks a release). Never installs an older release, or replaces a development build, without `--force` |
 | `tm completion bash\|zsh\|fish` | Shell completion |
@@ -69,6 +70,8 @@ Commands find the install from `--dir` or `TM_DIR`, then the current directory, 
 | Current directory | The directory, `.tm`, `.tm/state.yml` and `docker-compose.yml` belong to you or root, are not symbolic links, and only their owner can change them. Group write is accepted for the owner's private group. Otherwise `tm` stops and asks for `--dir` |
 | `~/.config/tm/installs.yml`, `TM_REGISTRY` | The file belongs to you or root and only its owner can change it. Otherwise `tm` stops and asks for `--dir` |
 | `/etc/traefik-manager/tm-state.yml`, `/etc/traefik-manager-agent/tm-state.yml` | Your list of installs is empty. The same rules apply |
+
+With several known installs, `tm` asks which one to use, or which one to stop listing. Without a terminal it lists them and stops: pass `--dir`, or run `tm forget --dir <dir>`. For an agent binary or native install, `--dir` is the directory of its state file, for example `--dir /etc/traefik-manager-agent`.
 
 `tm install`, `tm update`, `tm reconfigure`, `tm add` and `tm uninstall` create the install's state directory (`.tm`, `/etc/traefik-manager` or `/etc/traefik-manager-agent`) and lock `tm.lock` in it. The file is `0600` and belongs to root or the install owner: `tm` stops on a symbolic link or a file of another user. A second run stops and names the run that holds it. The lock goes away when that run exits, also after a crash. `tm update --check` takes no lock.
 
