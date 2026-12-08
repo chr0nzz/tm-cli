@@ -173,3 +173,30 @@ func TestResolveDirOfAnUntrustedSystemStateIsRefused(t *testing.T) {
 		t.Fatal("a state file others can write must be refused through a linked --dir")
 	}
 }
+
+func TestForgottenSystemInstallIsNotAdoptedFromItsUnit(t *testing.T) {
+	for _, tc := range []struct {
+		mode answers.Mode
+		unit string
+		path *string
+	}{
+		{answers.ModeAgentBinary, "tma.service", &agentUnitPath},
+		{answers.ModeTMNative, "traefik-manager.service", &nativeUnitPath},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			unitSandbox(t)
+			installUnit(t, tc.unit, *tc.path)
+			t.Chdir(t.TempDir())
+			st := savedSystem(t, tc.mode, nil)
+			if err := Forget(st.Path); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := Resolve(""); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("forgotten install came back through its unit: %+v %v", got, err)
+			}
+			if got, err := Resolve(filepath.Dir(st.Path)); err != nil || got.Path != st.Path {
+				t.Fatalf("still usable with --dir: %+v %v", got, err)
+			}
+		})
+	}
+}

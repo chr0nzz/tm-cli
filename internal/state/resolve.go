@@ -98,6 +98,9 @@ func Resolve(dirFlag string) (*State, error) {
 	}
 	switch len(paths) {
 	case 0:
+		if unitStateForgotten() {
+			return nil, fmt.Errorf("%w: run tm install or pass --dir", ErrNotFound)
+		}
 		if st, _, err := AdoptSystemd(); err == nil {
 			return st, nil
 		} else if !errors.Is(err, ErrNotFound) {
@@ -127,6 +130,17 @@ func systemStateIn(dir string) string {
 		}
 	}
 	return ""
+}
+
+func unitStateForgotten() bool {
+	forgotten := forgottenSystemStates()
+	switch {
+	case exists(nativeUnitPath):
+		return forgotten[nativeStatePath]
+	case exists(agentUnitPath):
+		return forgotten[agentBinaryStatePath]
+	}
+	return false
 }
 
 func systemStates() []string {
