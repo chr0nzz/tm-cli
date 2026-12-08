@@ -130,13 +130,16 @@ func systemStateIn(dir string) string {
 }
 
 func systemStates() []string {
+	forgotten := forgottenSystemStates()
 	var paths []string
 	if present(nativeStatePath) {
-		paths = append(paths, nativeStatePath)
+		if !forgotten[nativeStatePath] {
+			paths = append(paths, nativeStatePath)
+		}
 	} else if exists(nativeUnitPath) {
 		return nil
 	}
-	if present(agentBinaryStatePath) {
+	if present(agentBinaryStatePath) && !forgotten[agentBinaryStatePath] {
 		paths = append(paths, agentBinaryStatePath)
 	}
 	return paths

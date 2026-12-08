@@ -2,6 +2,7 @@ package state
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -91,5 +92,84 @@ func TestForgetDirOfSystemState(t *testing.T) {
 	}
 	if _, err := ForgetDir(t.TempDir()); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+}
+
+func TestForgetAllSystemStatesStaysForgotten(t *testing.T) {
+	unitSandbox(t)
+	t.Chdir(t.TempDir())
+	agent := savedSystem(t, answers.ModeAgentBinary, nil)
+	native := savedSystem(t, answers.ModeTMNative, nil)
+	if err := Forget(agent.Path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ForgetDir(filepath.Dir(native.Path)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resolve(""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("forgotten system installs must not come back, got %v", err)
+	}
+	if st, err := Resolve(filepath.Dir(agent.Path)); err != nil || st.Path != agent.Path {
+		t.Fatalf("a forgotten system install stays usable with --dir: %+v %v", st, err)
+	}
+}
+
+func TestForgettingTheLastUserInstallDoesNotPickAnUnlistedSystemInstall(t *testing.T) {
+	unitSandbox(t)
+	t.Chdir(t.TempDir())
+	agent := savedSystem(t, answers.ModeAgentBinary, nil)
+	if err := Forget(agent.Path); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	user := savedInstall(t, answers.ModeTMDocker, dir)
+	if err := Forget(user.Path); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := Resolve(""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected nothing, got %+v %v", st, err)
+	}
+}
+
+func TestSavingAForgottenSystemInstallListsItAgain(t *testing.T) {
+	unitSandbox(t)
+	t.Chdir(t.TempDir())
+	agent := savedSystem(t, answers.ModeAgentBinary, nil)
+	if err := Forget(agent.Path); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Load(agent.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := Resolve(""); err != nil || st.Path != agent.Path {
+		t.Fatalf("saved install must be listed again: %+v %v", st, err)
+	}
+	if err := Unregister(agent.Path); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := Resolve(""); err != nil || st.Path != agent.Path {
+		t.Fatalf("saving must clear the forgotten mark: %+v %v", st, err)
+	}
+}
+
+func TestResolveDirOfAnUntrustedSystemStateIsRefused(t *testing.T) {
+	unitSandbox(t)
+	t.Chdir(t.TempDir())
+	agent := savedSystem(t, answers.ModeAgentBinary, nil)
+	savedSystem(t, answers.ModeTMNative, nil)
+	chmodPath(t, agent.Path, 0o666)
+	if _, err := Resolve(filepath.Dir(agent.Path)); err == nil {
+		t.Fatal("a state file others can write must be refused through --dir")
+	}
+	link := filepath.Join(t.TempDir(), "agent")
+	if err := os.Symlink(filepath.Dir(agent.Path), link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resolve(link); err == nil {
+		t.Fatal("a state file others can write must be refused through a linked --dir")
 	}
 }

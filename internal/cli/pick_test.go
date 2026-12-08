@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,9 +65,9 @@ func TestPickInstallUsesTheChosenOne(t *testing.T) {
 	_, b := twoInstalls(t)
 	stubChoices(t, 1)
 	var out bytes.Buffer
-	st, again, err := pickInstall(context.Background(), ui.NewPlain(&out), ambiguous(t))
-	if err != nil || again || st == nil || st.Dir != b {
-		t.Fatalf("picked %+v again=%v err=%v", st, again, err)
+	st, err := pickInstall(context.Background(), ui.NewPlain(&out), ambiguous(t))
+	if err != nil || st == nil || st.Dir != b {
+		t.Fatalf("picked %+v err=%v", st, err)
 	}
 	if !strings.Contains(out.String(), "--dir "+b) {
 		t.Fatalf("expected a --dir hint, got %q", out.String())
@@ -81,11 +82,12 @@ func TestPickInstallForgetsOneAfterConfirm(t *testing.T) {
 	asked := false
 	confirmForget = func(string, bool) (bool, error) { asked = true; return true, nil }
 	var out bytes.Buffer
-	_, again, err := pickInstall(context.Background(), ui.NewPlain(&out), ambiguous(t))
-	if err != nil || !again || !asked {
-		t.Fatalf("again=%v asked=%v err=%v", again, asked, err)
+	st, err := pickInstall(context.Background(), ui.NewPlain(&out), ambiguous(t))
+	var ee *exitError
+	if st != nil || !errors.As(err, &ee) || ee.code != 0 || !asked {
+		t.Fatalf("forgetting must stop the command instead of using what is left: st=%+v asked=%v err=%v", st, asked, err)
 	}
-	st, err := state.Resolve("")
+	st, err = state.Resolve("")
 	if err != nil || st.Dir != b {
 		t.Fatalf("expected only %s to be left, got %+v %v", b, st, err)
 	}
@@ -101,7 +103,7 @@ func TestPickInstallKeepsBothWhenNotConfirmed(t *testing.T) {
 	t.Cleanup(func() { confirmForget = orig })
 	confirmForget = func(string, bool) (bool, error) { return false, nil }
 	var out bytes.Buffer
-	if _, _, err := pickInstall(context.Background(), ui.NewPlain(&out), ambiguous(t)); err == nil {
+	if _, err := pickInstall(context.Background(), ui.NewPlain(&out), ambiguous(t)); err == nil {
 		t.Fatal("a refused confirm must stop")
 	}
 	if amb := ambiguous(t); len(amb.Candidates) != 2 {

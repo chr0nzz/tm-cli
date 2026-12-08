@@ -80,29 +80,24 @@ func installLocation(st *state.State) string {
 
 func resolveState(cmd *cobra.Command, u *ui.UI) (*state.State, error) {
 	dir, _ := cmd.Flags().GetString("dir")
-	for {
-		st, err := state.Resolve(dir)
-		var amb *state.AmbiguousError
-		if errors.As(err, &amb) {
-			if !ui.Interactive() {
-				listInstalls(u, amb)
-				u.Line("%s", ui.MutedStyle.Render("an install you no longer use can be dropped from this list with tm forget --dir <dir>"))
-				return nil, Exit(1)
-			}
-			picked, again, perr := pickInstall(cmd.Context(), u, amb)
-			if perr != nil {
-				return nil, handleAbort(perr)
-			}
-			if again {
-				continue
-			}
-			return picked, nil
+	st, err := state.Resolve(dir)
+	var amb *state.AmbiguousError
+	if errors.As(err, &amb) {
+		if !ui.Interactive() {
+			listInstalls(u, amb)
+			u.Line("%s", ui.MutedStyle.Render("an install you no longer use can be dropped from this list with tm forget --dir <dir>"))
+			return nil, Exit(1)
 		}
-		if errors.Is(err, state.ErrNotFound) {
-			return nil, fmt.Errorf("%w here: run tm install, or pass --dir <install dir>", state.ErrNotFound)
+		picked, perr := pickInstall(cmd.Context(), u, amb)
+		if perr != nil {
+			return nil, handleAbort(perr)
 		}
-		return st, err
+		return picked, nil
 	}
+	if errors.Is(err, state.ErrNotFound) {
+		return nil, fmt.Errorf("%w here: run tm install, or pass --dir <install dir>", state.ErrNotFound)
+	}
+	return st, err
 }
 
 func listInstalls(u *ui.UI, amb *state.AmbiguousError) {
@@ -162,7 +157,7 @@ const (
 	choiceCancel = -1
 )
 
-func pickInstall(ctx context.Context, u *ui.UI, amb *state.AmbiguousError) (*state.State, bool, error) {
+func pickInstall(ctx context.Context, u *ui.UI, amb *state.AmbiguousError) (*state.State, error) {
 	u.Warn("several installs are known on this host")
 	var opts []huh.Option[int]
 	for i, c := range amb.Candidates {
@@ -176,7 +171,7 @@ func pickInstall(ctx context.Context, u *ui.UI, amb *state.AmbiguousError) (*sta
 	)
 	choice, err := chooseInstall(ctx, "Which install?", opts)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	switch {
 	case choice >= 0 && choice < len(amb.Candidates):
@@ -184,11 +179,11 @@ func pickInstall(ctx context.Context, u *ui.UI, amb *state.AmbiguousError) (*sta
 		if err == nil {
 			u.Line("%s", ui.MutedStyle.Render("next time, skip this question with --dir "+amb.Candidates[choice].Selector()))
 		}
-		return st, false, err
+		return st, err
 	case choice == choiceForget:
-		return nil, true, forgetOne(ctx, u, amb)
+		return nil, forgetOne(ctx, u, amb)
 	default:
-		return nil, false, Exit(0)
+		return nil, Exit(0)
 	}
 }
 
@@ -217,7 +212,8 @@ func forgetOne(ctx context.Context, u *ui.UI, amb *state.AmbiguousError) error {
 		return err
 	}
 	u.OK(fmt.Sprintf("tm no longer lists %s. To use it again, pass --dir %s. To remove it, run tm uninstall --dir %s", c.Path, c.Selector(), c.Selector()))
-	return nil
+	u.Info("run the command again to use the remaining installs")
+	return Exit(0)
 }
 
 func init() {

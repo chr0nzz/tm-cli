@@ -15,7 +15,8 @@ import (
 var errRegistry = errors.New("cannot use the registry")
 
 type registryFile struct {
-	Installs []string `yaml:"installs"`
+	Installs  []string `yaml:"installs"`
+	Forgotten []string `yaml:"forgotten,omitempty"`
 }
 
 func RegistryPath() string { return registryPath() }
@@ -35,31 +36,56 @@ func registryPath() string {
 	return filepath.Join(dir, "tm", "installs.yml")
 }
 
-func readRegistry() ([]string, error) {
+func readRegistryFile() (registryFile, error) {
 	p := registryPath()
 	if !present(p) {
-		return nil, nil
+		return registryFile{}, nil
 	}
 	if err := host.CheckTrusted(p, false); err != nil {
-		return nil, fmt.Errorf("%w: %w, so tm does not use this list of installs: check HOME and TM_REGISTRY, or pass --dir", errRegistry, err)
+		return registryFile{}, fmt.Errorf("%w: %w, so tm does not use this list of installs: check HOME and TM_REGISTRY, or pass --dir", errRegistry, err)
 	}
 	data, err := os.ReadFile(p)
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", p, err)
+		return registryFile{}, fmt.Errorf("read %s: %w", p, err)
 	}
 	var f registryFile
 	if err := yaml.Unmarshal(data, &f); err != nil {
-		return nil, nil
+		return registryFile{}, nil
 	}
-	return dedup(f.Installs), nil
+	f.Installs, f.Forgotten = dedup(f.Installs), dedup(f.Forgotten)
+	return f, nil
+}
+
+func readRegistry() ([]string, error) {
+	f, err := readRegistryFile()
+	return f.Installs, err
+}
+
+func forgottenSystemStates() map[string]bool {
+	f, err := readRegistryFile()
+	out := map[string]bool{}
+	if err != nil {
+		return out
+	}
+	for _, p := range f.Forgotten {
+		if p == nativeStatePath || p == agentBinaryStatePath {
+			out[p] = true
+		}
+	}
+	return out
 }
 
 func writeRegistry(paths []string) error {
+	f, _ := readRegistryFile()
+	return writeRegistryFile(paths, f.Forgotten)
+}
+
+func writeRegistryFile(paths, forgotten []string) error {
 	p := registryPath()
 	if paths == nil {
 		paths = []string{}
 	}
-	data, err := yaml.Marshal(registryFile{Installs: paths})
+	data, err := yaml.Marshal(registryFile{Installs: paths, Forgotten: dedup(forgotten)})
 	if err != nil {
 		return fmt.Errorf("encode %s: %w", p, err)
 	}
@@ -104,19 +130,46 @@ func Registry() ([]string, error) {
 
 func Register(path string) error {
 	path = expandDir(path)
-	paths, err := readRegistry()
+	f, err := readRegistryFile()
 	if errors.Is(err, errRegistry) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	for _, p := range paths {
-		if p == path {
-			return nil
+	forgotten := make([]string, 0, len(f.Forgotten))
+	for _, p := range f.Forgotten {
+		if p != path {
+			forgotten = append(forgotten, p)
 		}
 	}
-	return writeRegistry(append(paths, path))
+	listed := false
+	for _, p := range f.Installs {
+		if p == path {
+			listed = true
+		}
+	}
+	if listed && len(forgotten) == len(f.Forgotten) {
+		return nil
+	}
+	if !listed {
+		f.Installs = append(f.Installs, path)
+	}
+	return writeRegistryFile(f.Installs, forgotten)
+}
+
+func writeForgotten(keep, gone []string) error {
+	f, err := readRegistryFile()
+	if err != nil {
+		return err
+	}
+	forgotten := f.Forgotten
+	for _, p := range gone {
+		if p == nativeStatePath || p == agentBinaryStatePath {
+			forgotten = append(forgotten, p)
+		}
+	}
+	return writeRegistryFile(keep, forgotten)
 }
 
 func Unregister(path string) error {
@@ -158,7 +211,7 @@ func Forget(path string) error {
 	if !found {
 		return fmt.Errorf("%w: %s is not in the list of known installs", ErrNotFound, path)
 	}
-	return writeRegistry(keep)
+	return writeForgotten(keep, []string{path})
 }
 
 func ForgetDir(dir string) ([]string, error) {
@@ -182,7 +235,7 @@ func ForgetDir(dir string) ([]string, error) {
 	if len(gone) == 0 {
 		return nil, fmt.Errorf("%w: no install in %s is in the list of known installs", ErrNotFound, abs)
 	}
-	return gone, writeRegistry(keep)
+	return gone, writeForgotten(keep, gone)
 }
 
 func recordsDir(p, dir string) bool {
