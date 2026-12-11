@@ -1,6 +1,6 @@
 module github.com/chr0nzz/tm-cli
 
-go 1.27.4
+go 1.27.5
 
 require (
 	charm.land/huh/v2 v2.0.3
