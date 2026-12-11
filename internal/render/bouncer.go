@@ -5,6 +5,8 @@ import (
 	"io/fs"
 	"net"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -268,7 +270,13 @@ func Bouncer(a *answers.Answers, st Static) BouncerPlan {
 			p.MiddlewarePath = filepath.Join(a.Config.Dir, BouncerFileName)
 		}
 	case answers.ModeTMDocker:
-		if single {
+		if a.NativeTraefik() {
+			if single {
+				p.MiddlewarePath, p.Inline = a.Config.Path, true
+			} else {
+				p.MiddlewarePath, p.Fill = filepath.Join(a.Config.Dir, BouncerFileName), true
+			}
+		} else if single {
 			p.MiddlewarePath, p.Inline = "config/dynamic.yml", true
 		} else {
 			p.MiddlewarePath = "config/" + BouncerFileName
@@ -300,6 +308,20 @@ func generatedStaticPath(a *answers.Answers) string {
 	return TraefikStaticRel
 }
 
+var yamlPlainRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]+)?$`)
+
+func yamlScalar(s string) string {
+	if yamlPlainRe.MatchString(s) {
+		var v any
+		if err := yaml.Unmarshal([]byte(s), &v); err == nil {
+			if got, ok := v.(string); ok && got == s {
+				return s
+			}
+		}
+	}
+	return strconv.Quote(s)
+}
+
 func lapiEndpoint(url string) (string, string) {
 	scheme := "http"
 	s := strings.TrimSpace(url)
@@ -315,7 +337,7 @@ func lapiEndpoint(url string) (string, string) {
 		return "", scheme
 	}
 	if _, _, err := net.SplitHostPort(s); err != nil {
-		s = net.JoinHostPort(s, lapiDefaultPort)
+		s = net.JoinHostPort(strings.TrimSuffix(strings.TrimPrefix(s, "["), "]"), lapiDefaultPort)
 	}
 	return s, scheme
 }
@@ -326,8 +348,8 @@ func newBouncerView(a *answers.Answers, p BouncerPlan) *bouncerView {
 		Alias:      p.Alias,
 		Mode:       bouncerCrowdSecMode,
 		Scheme:     p.LapiScheme,
-		Host:       p.LapiHost,
-		Key:        a.Secrets[answers.SecretCrowdSecAPIKey],
+		Host:       yamlScalar(p.LapiHost),
+		Key:        yamlScalar(a.Secrets[answers.SecretCrowdSecAPIKey]),
 		TrustedIPs: p.TrustedIPs,
 	}
 }

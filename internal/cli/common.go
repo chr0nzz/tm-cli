@@ -81,21 +81,183 @@ func installLocation(st *state.State) string {
 func resolveState(cmd *cobra.Command, u *ui.UI) (*state.State, error) {
 	dir, _ := cmd.Flags().GetString("dir")
 	st, err := state.Resolve(dir)
-	if err != nil {
-		var amb *state.AmbiguousError
-		if errors.As(err, &amb) {
-			u.Error("several installs are known, pick one with --dir:")
-			for _, c := range amb.Candidates {
-				u.Line("%s", ui.MutedStyle.Render(fmt.Sprintf("%-22s %s", c.Mode, c.Dir)))
-			}
+	var amb *state.AmbiguousError
+	if errors.As(err, &amb) {
+		if !ui.Interactive() {
+			listInstalls(u, amb)
+			u.Line("%s", ui.MutedStyle.Render("an install you no longer use can be dropped from this list with tm forget --dir <dir>"))
 			return nil, Exit(1)
 		}
-		if errors.Is(err, state.ErrNotFound) {
-			return nil, fmt.Errorf("%w here: run tm install, or pass --dir <install dir>", state.ErrNotFound)
+		picked, perr := pickInstall(cmd.Context(), u, amb)
+		if perr != nil {
+			return nil, handleAbort(perr)
 		}
+		return picked, nil
+	}
+	if errors.Is(err, state.ErrNotFound) {
+		return nil, fmt.Errorf("%w here: run tm install, or pass --dir <install dir>", state.ErrNotFound)
+	}
+	return st, err
+}
+
+func listInstalls(u *ui.UI, amb *state.AmbiguousError) {
+	u.Error("several installs are known, pick one with --dir:")
+	for _, c := range amb.Candidates {
+		u.Line("%s", ui.MutedStyle.Render(candidateLabel(c)))
+	}
+}
+
+var serviceActive = host.ServiceActive
+
+func candidateLabel(c state.Candidate) string {
+	if c.Err != nil {
+		return fmt.Sprintf("%-22s %s (unreadable: %v)", "?", c.Path, c.Err)
+	}
+	label := fmt.Sprintf("%-22s %s", c.Mode, c.Selector())
+	if unit := candidateUnit(c.Mode); unit != "" && !serviceActive(context.Background(), unit) {
+		label += " (" + unit + " is not running)"
+	}
+	return label
+}
+
+func candidateUnit(m answers.Mode) string {
+	switch m {
+	case answers.ModeAgentBinary:
+		return "tma"
+	case answers.ModeTMNative, answers.ModeFullNative:
+		return "traefik-manager"
+	}
+	return ""
+}
+
+var chooseInstall = chooseInstallForm
+
+var confirmForget = confirm
+
+func chooseInstallForm(ctx context.Context, title string, opts []huh.Option[int]) (int, error) {
+	tty, err := ui.OpenTTY()
+	if err != nil {
+		return -1, err
+	}
+	choice := -1
+	form := huh.NewForm(huh.NewGroup(
+		huh.NewSelect[int]().Title(title).Options(opts...).Value(&choice),
+	)).WithTheme(ui.Theme()).WithInput(tty).WithOutput(os.Stdout).WithShowHelp(false)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := form.RunWithContext(ctx); err != nil {
+		return -1, err
+	}
+	return choice, nil
+}
+
+const (
+	choiceForget = -2
+	choiceCancel = -1
+)
+
+func pickInstall(ctx context.Context, u *ui.UI, amb *state.AmbiguousError) (*state.State, error) {
+	u.Warn("several installs are known on this host")
+	var opts []huh.Option[int]
+	for i, c := range amb.Candidates {
+		if c.Err == nil {
+			opts = append(opts, huh.NewOption("Use "+candidateLabel(c), i))
+		}
+	}
+	opts = append(opts,
+		huh.NewOption("Stop listing an install I no longer use", choiceForget),
+		huh.NewOption("Cancel", choiceCancel),
+	)
+	choice, err := chooseInstall(ctx, "Which install?", opts)
+	if err != nil {
 		return nil, err
 	}
-	return st, nil
+	switch {
+	case choice >= 0 && choice < len(amb.Candidates):
+		st, err := state.Load(amb.Candidates[choice].Path)
+		if err == nil {
+			u.Line("%s", ui.MutedStyle.Render("next time, skip this question with --dir "+amb.Candidates[choice].Selector()))
+		}
+		return st, err
+	case choice == choiceForget:
+		return nil, forgetOne(ctx, u, amb)
+	default:
+		return nil, Exit(0)
+	}
+}
+
+func forgetOne(ctx context.Context, u *ui.UI, amb *state.AmbiguousError) error {
+	var opts []huh.Option[int]
+	for i, c := range amb.Candidates {
+		opts = append(opts, huh.NewOption(candidateLabel(c), i))
+	}
+	opts = append(opts, huh.NewOption("Cancel", choiceCancel))
+	choice, err := chooseInstall(ctx, "Which install should tm stop listing? Its files and services stay as they are", opts)
+	if err != nil {
+		return err
+	}
+	if choice < 0 || choice >= len(amb.Candidates) {
+		return Exit(0)
+	}
+	c := amb.Candidates[choice]
+	ok, err := confirmForget(fmt.Sprintf("Stop listing %s %s?", c.Mode, c.Selector()), false)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return Exit(0)
+	}
+	if err := state.Forget(c.Path); err != nil {
+		return err
+	}
+	u.OK(fmt.Sprintf("tm no longer lists %s. To use it again, pass --dir %s. To remove it, run tm uninstall --dir %s", c.Path, c.Selector(), c.Selector()))
+	u.Info("run the command again to use the remaining installs")
+	return Exit(0)
+}
+
+func init() {
+	register(newForgetCmd)
+}
+
+func newForgetCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "forget [dir]",
+		Short: "Stop listing an install, leaving its files and services as they are",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			u := ui.New()
+			dir, _ := cmd.Flags().GetString("dir")
+			if len(args) == 1 {
+				if dir != "" && dir != args[0] {
+					return errors.New("pass the install directory once, as an argument or with --dir")
+				}
+				dir = args[0]
+			}
+			if dir == "" {
+				return errors.New("pass the install to forget: tm forget --dir <dir>")
+			}
+			gone, err := state.ForgetDir(dir)
+			if err != nil {
+				return err
+			}
+			for _, p := range gone {
+				u.OK(fmt.Sprintf("tm no longer lists %s. To use it again, pass --dir %s. To remove it, run tm uninstall --dir %s", p, dir, dir))
+			}
+			return nil
+		},
+	}
+}
+
+func lockInstall(st *state.State) (*state.Lock, error) {
+	if st.Path != "" {
+		return state.LockFor(st.Path)
+	}
+	a := st.Answers
+	if a.Dir == "" {
+		a.Dir = st.Dir
+	}
+	return state.LockFor(state.PathFor(&a))
 }
 
 func handleAbort(err error) error {

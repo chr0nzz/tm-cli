@@ -21,7 +21,8 @@ var (
 
 var (
 	bindRe             = regexp.MustCompile(`(?:--bind|-b)[\s=]+[^\s:]*:(\d+)`)
-	systemctlRestartRe = regexp.MustCompile(`systemctl\s+restart\s+([^\s'"&;]+)`)
+	systemctlRestartRe = regexp.MustCompile(`systemctl\s+restart\s+(?:"((?:[^"\\]|\\.)*)"|([^\s'"&;]+))`)
+	systemdUnescape    = strings.NewReplacer(`\\`, `\`, `\"`, `"`, "%%", "%")
 )
 
 func AdoptSystemd() (*State, map[string]string, error) {
@@ -218,9 +219,28 @@ func applyNativeUnit(a *answers.Answers, u *unit, owned map[string]string) {
 		return
 	}
 	owned[restartServiceUnit] = Hash(data)
-	if m := systemctlRestartRe.FindStringSubmatch(parseUnit(data).first("ExecStart")); m != nil {
-		a.Restart.TraefikService = m[1]
+	if name, ok := restartTarget(parseUnit(data).values["ExecStart"]); ok {
+		a.Restart.TraefikService = name
 	}
+}
+
+func restartTarget(execs []string) (string, bool) {
+	for _, e := range execs {
+		m := systemctlRestartRe.FindStringSubmatchIndex(e)
+		if m == nil {
+			continue
+		}
+		name := ""
+		if m[2] >= 0 {
+			name = systemdUnescape.Replace(e[m[2]:m[3]])
+		} else {
+			name = e[m[4]:m[5]]
+		}
+		if answers.ValidServiceName(name) {
+			return name, true
+		}
+	}
+	return "", false
 }
 
 type unit struct {

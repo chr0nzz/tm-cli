@@ -344,3 +344,61 @@ func TestNativeStateIsOnlyReadFromItsFixedPath(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadDropsBadComponentRecords(t *testing.T) {
+	isolate(t)
+	dir := t.TempDir()
+	base := "version: 1\nmode: tm-docker\ntm_version: 1.12.0\ndir: " + dir + "\nanswers:\n  mode: tm-docker\n"
+	traefik := func(bin, unit string) string {
+		return base + "native_traefik:\n  binary: " + bin + "\n  unit: " + unit + "\n"
+	}
+	crowdsec := func(unit, pkg string) string {
+		return base + "native_crowdsec:\n  unit: " + unit + "\n  package: " + pkg + "\n"
+	}
+	good := map[string]string{
+		"traefik":  traefik("/usr/local/bin/traefik", "traefik"),
+		"instance": traefik("/opt/traefik/traefik", "traefik@main.service"),
+		"crowdsec": crowdsec("crowdsec", "crowdsec"),
+	}
+	bad := map[string]string{
+		"relative binary":  traefik("traefik", "traefik"),
+		"other binary":     traefik("/bin/sh", "traefik"),
+		"unclean binary":   traefik("/usr/../usr/bin/traefik", "traefik"),
+		"double slash":     traefik("/opt//traefik", "traefik"),
+		"pattern binary":   traefik("/opt/t*/traefik", "traefik"),
+		"class binary":     traefik("'/opt/[t]/traefik'", "traefik"),
+		"dotted unit":      traefik("/usr/bin/traefik", "../x"),
+		"flag unit":        traefik("/usr/bin/traefik", "'-x'"),
+		"template unit":    traefik("/usr/bin/traefik", "traefik@"),
+		"crowdsec unit":    crowdsec("'--now'", "crowdsec"),
+		"crowdsec package": crowdsec("crowdsec", "'crowdsec bash'"),
+		"option package":   crowdsec("crowdsec", "'-oDpkg::x'"),
+	}
+	for name, content := range good {
+		if err := os.MkdirAll(filepath.Join(dir, ".tm"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		p := writeTemp(t, dir, ".tm/state.yml", content)
+		if _, err := Load(p); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	var warned []string
+	saved := warn
+	warn = func(msg string) { warned = append(warned, msg) }
+	defer func() { warn = saved }()
+	for name, content := range bad {
+		warned = nil
+		p := writeTemp(t, dir, ".tm/state.yml", content)
+		s, err := Load(p)
+		if err != nil {
+			t.Fatalf("%s: a bad record must not stop tm: %v", name, err)
+		}
+		if s.Traefik != nil || s.CrowdSec != nil {
+			t.Fatalf("%s: the bad record must be dropped: %+v %+v", name, s.Traefik, s.CrowdSec)
+		}
+		if len(warned) != 1 || !strings.Contains(warned[0], "native_") || !strings.Contains(warned[0], p) || !strings.Contains(warned[0], "--adopt") {
+			t.Fatalf("%s: expected one warning naming the file and --adopt, got %q", name, warned)
+		}
+	}
+}

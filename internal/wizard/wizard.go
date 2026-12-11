@@ -57,7 +57,7 @@ func sectionsFor(mode answers.Mode) []section {
 			sec("general", "General", (*wizard).tmdGeneral),
 			sec("network", "Network", (*wizard).tmdNetwork),
 			sec("access", "Access", (*wizard).tmdAccess),
-			sec("config", "Dynamic config", (*wizard).configLayout),
+			sec("config", "Dynamic config", (*wizard).tmdConfig),
 			sec("mounts", "Optional mounts", (*wizard).tmdMounts),
 			sec("crowdsec", "CrowdSec", (*wizard).tmdCrowdSec),
 		}
@@ -141,6 +141,25 @@ func aliasFor(mode answers.Mode, id string) string {
 		}
 	}
 	return id
+}
+
+func SectionFor(mode answers.Mode, field string) string {
+	parts := strings.SplitN(field, ".", 3)
+	id := parts[0]
+	switch id {
+	case "agent":
+		id = "traefik"
+		if len(parts) > 1 && parts[1] == "git" {
+			id = "git"
+		}
+	case "hosts", "native":
+		id = "general"
+	}
+	s, err := findSection(mode, id)
+	if err != nil {
+		return ""
+	}
+	return s.ID
 }
 
 func findSection(mode answers.Mode, id string) (section, error) {
@@ -514,6 +533,14 @@ func nonEmpty(msg string) func(string) error {
 	}
 }
 
+func dockerHost(s string) error {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return errors.New("a docker host is required")
+	}
+	return answers.ValidDockerHost(s)
+}
+
 func validPort(s string) error {
 	n, err := strconv.Atoi(strings.TrimSpace(s))
 	if err != nil || n < 1 || n > 65535 {
@@ -545,6 +572,16 @@ func withDefault(value *string, check func(string) error) func(string) error {
 
 func checkedInput(title string, value *string, check func(string) error) *huh.Input {
 	return input(title, value).Validate(withDefault(value, check))
+}
+
+func middlewaresInput(value *string) *huh.Input {
+	return huh.NewInput().
+		Title("Middlewares on the Traefik Manager route (optional)").
+		Description("Comma separated, for example tailnet-only@file. Used only with a domain.").
+		Value(value).
+		Validate(func(s string) error {
+			return answers.ValidateMiddlewares("middlewares", answers.ParseMiddlewares(s))
+		})
 }
 
 func requiredInput(title string, value *string, msg string) *huh.Input {
