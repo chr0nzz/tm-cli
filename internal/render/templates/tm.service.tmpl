@@ -17,7 +17,9 @@ ExecStart={{ .ExecStartArg }} \
 Environment={{ .ConfigEnv }}
 Environment={{ .BackupEnv }}
 Environment={{ .SettingsEnv }}
+{{- if .ProxiesEnv }}
 Environment={{ .ProxiesEnv }}
+{{- end }}
 Environment="COOKIE_SECURE=false"
 {{- range .OptionalEnv }}
 Environment={{ . }}
