@@ -1196,6 +1196,43 @@ func TestNativeReconfigureWithoutAUnitOmitsTheValue(t *testing.T) {
 	}
 }
 
+func TestNativeReconfigurePrefersTheUnitOverState(t *testing.T) {
+	unitWith := oldUnit + "Environment=\"TRUSTED_PROXIES=10.9.8.7\"\n"
+	cases := []struct {
+		name, unit, show string
+		rec              state.TrustedProxies
+		value            string
+		omit, warn       bool
+	}{
+		{"v1 list in state", unitWith, "", state.TrustedProxies{Value: answers.V1TrustedProxies}, "10.9.8.7", false, true},
+		{"ignore in state", unitWith, "", state.TrustedProxies{Ignore: true}, "10.9.8.7", false, true},
+		{"same value in state", unitWith, "", state.TrustedProxies{Value: "10.9.8.7"}, "10.9.8.7", false, false},
+		{"value in a drop-in", oldUnit, "Environment=TRUSTED_PROXIES=10.9.8.7", state.TrustedProxies{Value: "100.64.0.5"}, "100.64.0.5", false, false},
+		{"ignore with a drop-in", oldUnit, "Environment=TRUSTED_PROXIES=10.9.8.7", state.TrustedProxies{Ignore: true}, "", true, false},
+	}
+	for _, c := range cases {
+		st := nativeProxies(t, c.unit)
+		if c.show != "" {
+			serviceEnvironment = func(context.Context) string { return c.show }
+		}
+		rec := c.rec
+		st.TrustedProxies = &rec
+		in, out := loud()
+		neverAsk(t, in)
+		value, omit, err := in.nativeProxiesInput(context.Background(), st)
+		if err != nil || value != c.value || omit != c.omit {
+			t.Fatalf("%s: %q, %v, %v", c.name, value, omit, err)
+		}
+		warned := strings.Contains(out.String(), "kept the unit's value")
+		if warned != c.warn || (c.warn && strings.Count(out.String(), "\n") != 1) {
+			t.Fatalf("%s: output:\n%s", c.name, out)
+		}
+		if *st.TrustedProxies != c.rec {
+			t.Fatalf("%s: state changed to %+v", c.name, st.TrustedProxies)
+		}
+	}
+}
+
 func TestNativeReconfigureStopsWhenTheUnitCannotBeRead(t *testing.T) {
 	st := nativeProxies(t, oldUnit)
 	if err := os.Remove(tmUnitPath); err != nil {

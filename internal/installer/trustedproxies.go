@@ -517,27 +517,34 @@ func recordedNativeValue(v string) (string, bool) {
 }
 
 func (in *Installer) nativeProxiesInput(ctx context.Context, st *state.State) (string, bool, error) {
-	if rec := st.TrustedProxies; rec != nil {
-		if rec.Ignore {
-			return "", true, nil
-		}
-		if rec.Value != "" {
-			if v, ok := recordedNativeValue(rec.Value); ok {
-				return v, false, nil
-			}
-			in.UI.Warn("the " + trustedProxiesKey + " value in tm state is not a valid list, tm ignores it")
-		}
-	}
 	unit, err := host.ReadFile(tmUnitPath)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", true, nil
-	}
-	if err != nil {
+	missing := errors.Is(err, fs.ErrNotExist)
+	if err != nil && !missing {
 		return "", false, fmt.Errorf("%s: tm cannot read it to check %s: %w: fix the file, then run tm reconfigure again", tmUnitPath, trustedProxiesKey, err)
 	}
-	value, inUnit, err := unitProxies(unit)
-	if err != nil {
-		return "", false, fmt.Errorf("%s: %w: move it to a drop-in with systemctl edit %s, then run tm reconfigure again", tmUnitPath, err, nativeUnit)
+	value, inUnit := "", false
+	if !missing {
+		if value, inUnit, err = unitProxies(unit); err != nil {
+			return "", false, fmt.Errorf("%s: %w: move it to a drop-in with systemctl edit %s, then run tm reconfigure again", tmUnitPath, err, nativeUnit)
+		}
+	}
+	if rec := st.TrustedProxies; rec != nil {
+		saved, valid := "", rec.Ignore
+		if !rec.Ignore && rec.Value != "" {
+			if saved, valid = recordedNativeValue(rec.Value); !valid {
+				in.UI.Warn("the " + trustedProxiesKey + " value in tm state is not a valid list, tm ignores it")
+			}
+		}
+		if valid && inUnit && value != saved {
+			in.UI.Warn(tmUnitPath + " sets " + trustedProxiesKey + "=" + value + ", which is not the value in tm state, so tm kept the unit's value")
+			return value, false, nil
+		}
+		if valid {
+			return saved, rec.Ignore, nil
+		}
+	}
+	if missing {
+		return "", true, nil
 	}
 	if inUnit {
 		return value, false, nil
