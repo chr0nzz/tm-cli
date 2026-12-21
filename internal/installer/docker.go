@@ -44,6 +44,9 @@ func (in *Installer) installDocker(ctx context.Context, a *answers.Answers, out 
 	if err := in.compose(ctx, a.Dir, "pull"); err != nil {
 		return err
 	}
+	if composeTM(a.Mode) && !a.NativeTraefik() {
+		in.createThenTrust(ctx, a, st)
+	}
 	in.UI.Step("Starting services")
 	if err := in.compose(ctx, a.Dir, "up", "-d"); err != nil {
 		return err
@@ -57,9 +60,6 @@ func (in *Installer) installDocker(ctx context.Context, a *answers.Answers, out 
 	}
 	if a.Mode == answers.ModeFull || a.Mode == answers.ModeTMDocker {
 		in.TempPassword = in.fetchPasswordDocker(ctx)
-	}
-	if !a.NativeTraefik() {
-		return in.trustTMProxy(ctx, a, st)
 	}
 	return nil
 }

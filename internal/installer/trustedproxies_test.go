@@ -296,57 +296,127 @@ func TestTrustTMProxyRecreatesOnlyTheApp(t *testing.T) {
 	}
 }
 
-func TestDockerInstallSetsTrustedProxiesAfterStart(t *testing.T) {
+type installStep struct {
+	args string
+	env  bool
+}
+
+func runDockerInstall(t *testing.T, a *answers.Answers, subnets string, inspectErr error, noStartFails bool) ([]installStep, *Installer, *bytes.Buffer) {
+	t.Helper()
 	t.Setenv("TM_REGISTRY", filepath.Join(t.TempDir(), "installs.yml"))
 	bin := t.TempDir()
 	writeFile(t, filepath.Join(bin, "docker"), "#!/bin/sh\ncase \"$*\" in logs*) printf 'AUTO-GENERATED\\nPassword: x\\n' ;; esac\n", 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	a := dockerAnswers(t)
-	stubSubnets(t, "172.18.0.0/16\n", nil)
-	compose, log := okCompose(t)
-	writeFile(t, compose[0], "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '"+filepath.Join(filepath.Dir(compose[0]), "compose.log")+"'\ncase \"$*\" in *\"up -d traefik-manager\") printf '#!/bin/sh\\n' > '"+filepath.Join(bin, "docker")+"' ;; esac\n", 0o755)
-	in := quiet()
-	in.Compose = compose
+	dir := t.TempDir()
+	log := filepath.Join(dir, "compose.log")
+	fail := ""
+	if noStartFails {
+		fail = "case \"$*\" in *--no-start) exit 1 ;; esac\n"
+	}
+	script := filepath.Join(dir, "compose")
+	writeFile(t, script, "#!/bin/sh\nif grep -q TRUSTED_PROXIES .env 2>/dev/null; then e=1; else e=0; fi\nprintf '%s|%s\\n' \"$*\" \"$e\" >> '"+log+"'\n"+fail+"exit 0\n", 0o755)
+	prev := networkSubnets
+	networkSubnets = func(_ context.Context, name string) (string, error) {
+		f, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.WriteString("inspect " + name + "|0\n")
+		_ = f.Close()
+		return subnets, inspectErr
+	}
+	t.Cleanup(func() { networkSubnets = prev })
+	in, out := loud()
+	in.Compose = []string{script}
 	if _, err := in.Install(context.Background(), a, Options{}); err != nil {
 		t.Fatal(err)
 	}
-	var steps []string
-	for _, l := range strings.Split(strings.TrimSpace(log()), "\n") {
-		_, args, _ := strings.Cut(l, ".yml ")
-		steps = append(steps, args)
+	var steps []installStep
+	for _, l := range strings.Split(strings.TrimSpace(readFile(t, log)), "\n") {
+		line, env, _ := strings.Cut(l, "|")
+		if _, args, ok := strings.Cut(line, ".yml "); ok {
+			line = args
+		}
+		steps = append(steps, installStep{line, env == "1"})
 	}
-	if strings.Join(steps, "|") != "pull|up -d|up -d traefik-manager" {
-		t.Fatalf("compose ran %q", steps)
+	return steps, in, out
+}
+
+func stepNames(steps []installStep) string {
+	var names []string
+	for _, s := range steps {
+		names = append(names, s.args)
 	}
-	if in.TempPassword != "x" {
-		t.Fatal("the temporary password was not read before Traefik Manager was recreated")
-	}
-	if got := readFile(t, filepath.Join(a.Dir, ".env")); !strings.Contains(got, "TRUSTED_PROXIES='172.18.0.0/16'\n") {
-		t.Fatalf(".env is %q", got)
-	}
-	if !strings.Contains(readFile(t, filepath.Join(a.Dir, composeName)), "- TRUSTED_PROXIES=${TRUSTED_PROXIES:-}\n") {
-		t.Fatal("docker-compose.yml does not pass TRUSTED_PROXIES")
+	return strings.Join(names, ";")
+}
+
+func TestDockerInstallSetsTrustedProxiesBeforeTheFirstStart(t *testing.T) {
+	full := answers.Defaults(answers.ModeFull)
+	full.Dir = t.TempDir()
+	full.Finalize()
+	for _, a := range []*answers.Answers{dockerAnswers(t), full} {
+		steps, in, _ := runDockerInstall(t, a, "172.18.0.0/16\n", nil, false)
+		want := "pull;up --no-start;inspect " + a.Network.Name + ";up -d"
+		if got := stepNames(steps); got != want {
+			t.Fatalf("%s: ran %q, want %q", a.Mode, got, want)
+		}
+		if steps[1].env {
+			t.Fatalf("%s: TRUSTED_PROXIES was in .env before the network existed", a.Mode)
+		}
+		if !steps[3].env {
+			t.Fatalf("%s: up -d ran before TRUSTED_PROXIES was written", a.Mode)
+		}
+		env := filepath.Join(a.Dir, ".env")
+		if got := readFile(t, env); !strings.Contains(got, "TRUSTED_PROXIES='172.18.0.0/16'\n") {
+			t.Fatalf("%s: .env is %q", a.Mode, got)
+		}
+		if fi, _ := os.Stat(env); fi.Mode().Perm() != 0o600 {
+			t.Fatalf("%s: .env mode %v", a.Mode, fi.Mode().Perm())
+		}
+		if !strings.Contains(readFile(t, filepath.Join(a.Dir, composeName)), "- TRUSTED_PROXIES=${TRUSTED_PROXIES:-}\n") {
+			t.Fatalf("%s: docker-compose.yml does not pass TRUSTED_PROXIES", a.Mode)
+		}
+		if in.TempPassword != "x" {
+			t.Fatalf("%s: the temporary password was not read", a.Mode)
+		}
 	}
 }
 
-func TestDockerInstallCompletesWhenTheSubnetIsUnknown(t *testing.T) {
-	t.Setenv("TM_REGISTRY", filepath.Join(t.TempDir(), "installs.yml"))
-	bin := t.TempDir()
-	writeFile(t, filepath.Join(bin, "docker"), "#!/bin/sh\ncase \"$*\" in logs*) printf 'AUTO-GENERATED\\nPassword: x\\n' ;; esac\n", 0o755)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	a := dockerAnswers(t)
-	stubSubnets(t, "", errors.New("exit status 1"))
-	compose, log := okCompose(t)
-	in, out := loud()
-	in.Compose = compose
-	if _, err := in.Install(context.Background(), a, Options{}); err != nil {
-		t.Fatal(err)
+func TestDockerInstallStartsWhenTheSubnetIsUnknown(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		inspectErr  error
+		noStartFail bool
+		want        string
+	}{
+		{"inspect fails", errors.New("exit status 1"), false, "pull;up --no-start;inspect traefik-net;up -d"},
+		{"create fails", nil, true, "pull;up --no-start;up -d"},
+	} {
+		a := dockerAnswers(t)
+		steps, in, out := runDockerInstall(t, a, "172.18.0.0/16\n", c.inspectErr, c.noStartFail)
+		want := strings.ReplaceAll(c.want, "traefik-net", a.Network.Name)
+		if got := stepNames(steps); got != want {
+			t.Fatalf("%s: ran %q, want %q", c.name, got, want)
+		}
+		if strings.Contains(readFile(t, filepath.Join(a.Dir, ".env")), "TRUSTED_PROXIES") {
+			t.Fatalf("%s: wrote TRUSTED_PROXIES without a subnet", c.name)
+		}
+		if !strings.Contains(out.String(), "TRUSTED_PROXIES is not set") {
+			t.Fatalf("%s: no warning:\n%s", c.name, out)
+		}
+		if in.TempPassword != "x" {
+			t.Fatalf("%s: the temporary password was not read", c.name)
+		}
 	}
-	if strings.Contains(log(), "up -d traefik-manager") || strings.Contains(readFile(t, filepath.Join(a.Dir, ".env")), "TRUSTED_PROXIES") {
-		t.Fatalf("acted without a subnet:\n%s", log())
-	}
-	if !strings.Contains(out.String(), "TRUSTED_PROXIES is not set") {
-		t.Fatalf("no warning:\n%s", out)
+}
+
+func TestAgentDockerInstallDoesNotCreateFirst(t *testing.T) {
+	a := answers.Defaults(answers.ModeAgentDockerTraefik)
+	a.Dir = t.TempDir()
+	a.Finalize()
+	steps, _, _ := runDockerInstall(t, a, "172.18.0.0/16\n", nil, false)
+	if got := stepNames(steps); got != "pull;up -d" {
+		t.Fatalf("ran %q", got)
 	}
 }
 

@@ -155,6 +155,15 @@ func (in *Installer) setTrustedProxies(ctx context.Context, a *answers.Answers, 
 	return true
 }
 
+func (in *Installer) createThenTrust(ctx context.Context, a *answers.Answers, st *state.State) {
+	in.UI.Step("Creating networks and containers")
+	if err := in.compose(ctx, a.Dir, "up", "--no-start"); err != nil {
+		in.UI.Warn("could not create the docker network " + a.Network.Name + " before the first start (" + err.Error() + "), so TRUSTED_PROXIES is not set and Traefik Manager keeps its built-in default: set " + trustedProxiesKey + " in " + filepath.Join(a.Dir, envName) + " to your proxy's address, then run tm restart")
+		return
+	}
+	in.setTrustedProxies(ctx, a, st)
+}
+
 func (in *Installer) trustTMProxy(ctx context.Context, a *answers.Answers, st *state.State) error {
 	if !in.setTrustedProxies(ctx, a, st) {
 		return nil
