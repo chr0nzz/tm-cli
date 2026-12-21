@@ -57,8 +57,15 @@ type State struct {
 	Traefik        *NativeTraefik    `yaml:"native_traefik,omitempty"`
 	TraefikPin     string            `yaml:"traefik_pin,omitempty"`
 	CrowdSec       *NativeCrowdSec   `yaml:"native_crowdsec,omitempty"`
+	TrustedProxies *TrustedProxies   `yaml:"trusted_proxies,omitempty"`
 	Answers        answers.Answers   `yaml:"answers"`
 	Path           string            `yaml:"-"`
+}
+
+type TrustedProxies struct {
+	Value    string `yaml:"value,omitempty"`
+	Detected bool   `yaml:"detected,omitempty"`
+	Ignore   bool   `yaml:"ignore,omitempty"`
 }
 
 func PathFor(a *answers.Answers) string {

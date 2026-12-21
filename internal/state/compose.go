@@ -55,6 +55,7 @@ type service struct {
 	Volumes       []mount        `yaml:"volumes"`
 	Ports         []portMap      `yaml:"ports"`
 	Networks      nameList       `yaml:"networks"`
+	NetworkMode   string         `yaml:"network_mode"`
 	Healthcheck   map[string]any `yaml:"healthcheck"`
 }
 
@@ -381,4 +382,50 @@ func ServiceEnv(data []byte, name, key string) (string, bool, error) {
 	}
 	v, ok := c.find(name).env(key)
 	return v, ok, nil
+}
+
+func ServiceNetworks(data []byte, name string) ([]string, error) {
+	c, err := parseCompose(data)
+	if err != nil {
+		return nil, err
+	}
+	s := c.find(name)
+	if s == nil {
+		return nil, fmt.Errorf("no %s service", name)
+	}
+	if s.NetworkMode != "" {
+		return nil, fmt.Errorf("%s uses network_mode %s", name, s.NetworkMode)
+	}
+	if len(s.Networks) == 0 {
+		return nil, fmt.Errorf("%s joins no named network", name)
+	}
+	var names []string
+	for _, key := range s.Networks {
+		n, ok := c.Networks[key]
+		switch {
+		case !ok:
+			return nil, fmt.Errorf("network %s of %s is not defined", key, name)
+		case bool(n.Internal):
+			continue
+		case n.Name != "":
+			names = append(names, n.Name)
+		case bool(n.External):
+			names = append(names, key)
+		default:
+			return nil, fmt.Errorf("network %s of %s has no fixed name", key, name)
+		}
+	}
+	return names, nil
+}
+
+func ChangesNetworks(data []byte, name string) (bool, error) {
+	c, err := parseCompose(data)
+	if err != nil {
+		return true, err
+	}
+	if len(c.Networks) > 0 {
+		return true, nil
+	}
+	s := c.find(name)
+	return s != nil && (len(s.Networks) > 0 || s.NetworkMode != ""), nil
 }
