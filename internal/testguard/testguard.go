@@ -8,7 +8,7 @@ import (
 )
 
 var commands = []string{
-	"apt-get", "cat", "chmod", "chown", "cscli", "dnf", "dnf5", "docker", "docker-compose", "doas", "git", "groupadd", "install", "journalctl",
+	"apt-get", "cat", "chmod", "chown", "cscli", "dd", "dnf", "dnf5", "docker", "docker-compose", "doas", "git", "groupadd", "install", "journalctl",
 	"mkdir", "mv", "pacman", "pip", "pkexec", "python3", "rm", "runuser", "setfacl", "setpriv", "su", "sudo", "systemctl", "useradd", "userdel", "usermod", "yum", "zypper",
 }
 

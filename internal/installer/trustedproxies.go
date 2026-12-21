@@ -55,6 +55,8 @@ var networkSubnets = func(ctx context.Context, name string) (string, error) {
 	return string(out), err
 }
 
+var privilegedEnvOwner uint32
+
 var (
 	tmUnitPath = render.NativeUnitPath
 	tmEnvPath  = render.NativeEnvPath
@@ -197,7 +199,14 @@ func readEnv(path string) (envFile, error) {
 	}
 	data, _, err := host.ReadRegular(path)
 	if errors.Is(err, fs.ErrPermission) && !host.IsRoot() {
-		data, err = host.ReadFile(path)
+		if st.Uid != privilegedEnvOwner {
+			return envFile{}, fmt.Errorf("%s cannot be read and is not owned by root, tm does not read it with sudo", path)
+		}
+		cmd := host.Privileged(context.Background(), "dd", "if="+path, "iflag=nofollow", "status=none")
+		cmd.Stdin = os.Stdin
+		if data, err = cmd.Output(); err != nil {
+			err = fmt.Errorf("read %s: %w", path, err)
+		}
 	}
 	if err != nil {
 		return envFile{}, err

@@ -1304,3 +1304,69 @@ func TestUpdateStaysQuietAboutAValueItDoesNotOwn(t *testing.T) {
 		}
 	}
 }
+
+func sudoLog(t *testing.T, body string) string {
+	t.Helper()
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	script := "#!/bin/sh\necho \"$*\" >> '" + log + "'\n" + body
+	if err := os.WriteFile(filepath.Join(bin, "sudo"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return log
+}
+
+func unreadableEnv(t *testing.T) (*answers.Answers, *state.State, string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	a, st := proxiesFixture(t, answers.ModeFull)
+	st.TrustedProxies = &state.TrustedProxies{Value: "172.18.0.0/16", Detected: true}
+	stubSubnets(t, "172.19.0.0/16\n", nil)
+	env := filepath.Join(a.Dir, ".env")
+	writeFile(t, env, "TRUSTED_PROXIES='172.18.0.0/16'\n", 0o600)
+	if err := os.Chmod(env, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(env, 0o600) })
+	return a, st, env
+}
+
+func TestSetTrustedProxiesRefusesAnUnreadableEnvNotOwnedByRoot(t *testing.T) {
+	for _, run := range []proxiesRun{proxiesInstall, proxiesReconfigure, proxiesUpdate} {
+		a, st, env := unreadableEnv(t)
+		log := sudoLog(t, "printf \"TRUSTED_PROXIES='172.18.0.0/16'\\n\"\n")
+		in, out := loud()
+		asking(in, ProxiesKeep, "", nil)
+		if changed, err := in.setTrustedProxies(context.Background(), a, st, run); changed || err != nil {
+			t.Fatalf("run %d: changed %v, %v", run, changed, err)
+		}
+		if data, err := os.ReadFile(log); err == nil {
+			t.Fatalf("run %d: ran sudo: %s", run, data)
+		}
+		if !strings.Contains(out.String(), "not owned by root") {
+			t.Fatalf("run %d: no clear message:\n%s", run, out)
+		}
+		_ = os.Chmod(env, 0o600)
+		if got := readFile(t, env); got != "TRUSTED_PROXIES='172.18.0.0/16'\n" {
+			t.Fatalf("run %d: changed .env: %q", run, got)
+		}
+	}
+}
+
+func TestReadEnvReadsARootOwnedEnvWithoutFollowingLinks(t *testing.T) {
+	_, _, env := unreadableEnv(t)
+	prev := privilegedEnvOwner
+	privilegedEnvOwner = uint32(os.Getuid())
+	t.Cleanup(func() { privilegedEnvOwner = prev })
+	log := sudoLog(t, "printf \"TRUSTED_PROXIES='172.18.0.0/16'\\n\"\n")
+	f, err := readEnv(env)
+	if err != nil || string(f.data) != "TRUSTED_PROXIES='172.18.0.0/16'\n" {
+		t.Fatalf("%q, %v", f.data, err)
+	}
+	if got := readFile(t, log); got != "dd if="+env+" iflag=nofollow status=none\n" {
+		t.Fatalf("ran %q", got)
+	}
+}
