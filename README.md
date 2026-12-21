@@ -327,6 +327,9 @@ A CrowdSec update upgrades only the `crowdsec` package (apt, dnf, yum, zypper), 
 | Case | tm |
 |---|---|
 | Set in `.env` (also `export`, `KEY: value`, a bare `KEY`), the compose file, an override, the env file or a drop-in | Keeps it |
+| Compose file rendered again (`tm reconfigure`, channel switch) | An existing `TRUSTED_PROXIES` line in `.env` is passed through to Traefik Manager |
+| Set in `traefik-manager.service` itself | `tm reconfigure` writes the same value back. A line tm cannot read stops it: move the value to `systemctl edit traefik-manager` |
+| Exported in your shell | Ignored, tm runs docker compose without it |
 | Subnet cannot be read, `traefik-manager` joins another or a second network, or an override changes its networks | Writes nothing and warns. The install still completes |
 | `.env` is a symlink or a hard link | Refused |
 | Traefik on another host, or Traefik in Docker in front of `tm-native` | Set it to that address yourself |
