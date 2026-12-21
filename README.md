@@ -299,21 +299,39 @@ A CrowdSec update upgrades only the `crowdsec` package (apt, dnf, yum, zypper), 
 
 ## Trusted proxies
 
-tm sets `TRUSTED_PROXIES`, so Traefik Manager reads forwarding headers only from the proxy in front of it.
+`TRUSTED_PROXIES` lists the peers Traefik Manager accepts `X-Forwarded-*` headers from, so it sees the real client IP. It does not limit outbound connections (health checks, Traefik API, agents).
 
-| Install | Value | Where |
+| Install | Value tm writes | Where |
 |---|---|---|
-| `full`, `tm-docker` | Subnets of `network.name` (IPv4, then IPv6), read with `docker network inspect` after `docker compose up --no-start`, before the first start | `.env`, passed as `TRUSTED_PROXIES=${TRUSTED_PROXIES:-}` |
+| `full`, `tm-docker` | Subnets of the network `traefik-manager` joins (IPv4, then IPv6), read after `docker compose up --no-start`, before the first start | `.env`, passed as `TRUSTED_PROXIES=${TRUSTED_PROXIES:-}` |
 | `tm-docker` with a native Traefik | `127.0.0.1,::1` | `.env` |
 | `full-native`, `tm-native` | `127.0.0.1,::1` | `Environment=` in `traefik-manager.service` |
 | Agent modes | Not set | - |
 
+| Command | Value unset | Value set |
+|---|---|---|
+| `tm install` | Writes it as above | - |
+| `tm update` | Leaves it unset, asks nothing | Keeps it. Only a subnet tm wrote itself is read again and rewritten if it changed |
+| `tm reconfigure` | Asks (below) | Keeps it, same refresh as `tm update` |
+| `tm reconfigure --yes`, no terminal | Writes nothing, prints the detected value and how to set it | Keeps it |
+
+`tm reconfigure` asks once:
+
+| Option | Writes |
+|---|---|
+| Use the detected value | The network subnet, or `127.0.0.1,::1` |
+| Keep the current behaviour (default) | `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10,100.64.0.0/10` |
+| Enter my own list | Comma separated IPs or CIDRs. `*`, `/0`, IPv4 wider than `/8` and IPv6 wider than `/16` are refused |
+| Ignore | Nothing, and tm does not ask again |
+
 | Case | tm |
 |---|---|
-| Already set in `.env`, the compose file, an override file, the env file or a drop-in | Keeps it. `tm update` and `tm reconfigure` never change it |
-| Not set, on `tm update` or `tm reconfigure` | Sets it. Adds it to `docker-compose.yml` or the unit when tm wrote that file and it was not changed since, otherwise prints what to add |
-| Subnet cannot be read | Writes nothing, warns, and Traefik Manager keeps its default. The install still completes |
-| Traefik on another host, or Traefik in Docker in front of `tm-native` | Set `TRUSTED_PROXIES` to its address yourself |
+| Set in `.env` (also `export`, `KEY: value`, a bare `KEY`), the compose file, an override, the env file or a drop-in | Keeps it |
+| Subnet cannot be read, `traefik-manager` joins another or a second network, or an override changes its networks | Writes nothing and warns. The install still completes |
+| `.env` is a symlink or a hard link | Refused |
+| Traefik on another host, or Traefik in Docker in front of `tm-native` | Set it to that address yourself |
+
+Change it later: edit `TRUSTED_PROXIES` in `.env` (or `systemctl edit traefik-manager` for a native install), then run `tm restart`. A value you edit is never changed by tm.
 
 ---
 
