@@ -229,6 +229,7 @@ func TestSetTrustedProxiesFailsClosed(t *testing.T) {
 		err  error
 	}{
 		{"inspect fails", "", errors.New("exit status 1")},
+		{"inspect fails after printing a subnet", "172.18.0.0/16\n", errors.New("exit status 1")},
 		{"inspect prints garbage", "Error: No such network\n", nil},
 		{"inspect prints every address", "0.0.0.0/0\n", nil},
 		{"inspect prints a wide subnet", "10.0.0.0/6\n", nil},
@@ -711,6 +712,7 @@ func TestRefreshFailsClosed(t *testing.T) {
 		err                error
 	}{
 		{"inspect fails", "", "", errors.New("exit status 1")},
+		{"inspect fails after printing a subnet", "172.30.0.0/16\n", "", errors.New("exit status 1")},
 		{"every address", "0.0.0.0/0\n", "", nil},
 		{"network renamed outside tm", "172.30.0.0/16\n", "other", nil},
 	} {
