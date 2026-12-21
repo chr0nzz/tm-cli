@@ -1126,14 +1126,34 @@ func TestNativeReconfigureWithoutATerminalOmitsTheValue(t *testing.T) {
 	}
 }
 
+func renderedUnit(t *testing.T, st *state.State, value string, omit bool) string {
+	t.Helper()
+	a := st.Answers.Clone()
+	out, err := render.Render(render.Input{Answers: a, User: "alice", Proxies: value, NoProxies: omit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range out.Files {
+		if f.Path == render.NativeUnitPath {
+			return f.Content
+		}
+	}
+	t.Fatal("no unit rendered")
+	return ""
+}
+
 func TestNativeReconfigureKeepsAValueTheUserSet(t *testing.T) {
 	cases := []struct {
 		name, unit, env, show string
+		value                 string
 	}{
-		{"in the unit", oldUnit + "Environment=\"TRUSTED_PROXIES=10.9.8.7\"\n", "", ""},
-		{"in the env file", oldUnit, "TRUSTED_PROXIES=10.9.8.7\n", ""},
-		{"exported in the env file", oldUnit, "export  TRUSTED_PROXIES=10.9.8.7\n", ""},
-		{"in a drop-in", oldUnit, "", "Environment=TRUSTED_PROXIES=10.9.8.7"},
+		{"in the unit", oldUnit + "Environment=\"TRUSTED_PROXIES=10.9.8.7\"\n", "", "Environment=TRUSTED_PROXIES=10.9.8.7", "10.9.8.7"},
+		{"in the unit with others", oldUnit + "Environment=A=1 'TRUSTED_PROXIES=10.9.8.7, 192.168.1.0/24' B=2\n", "", "", "10.9.8.7, 192.168.1.0/24"},
+		{"in the unit, last wins", oldUnit + "Environment=TRUSTED_PROXIES=10.0.0.1\nEnvironment=TRUSTED_PROXIES=10.9.8.7\n", "", "", "10.9.8.7"},
+		{"in the env file", oldUnit, "TRUSTED_PROXIES=10.9.8.7\n", "", ""},
+		{"exported in the env file", oldUnit, "export  TRUSTED_PROXIES=10.9.8.7\n", "", ""},
+		{"in a drop-in", oldUnit, "", "Environment=TRUSTED_PROXIES=10.9.8.7", ""},
+		{"only in a comment, set in a drop-in", oldUnit + "# TRUSTED_PROXIES=1.2.3.4\n", "", "Environment=TRUSTED_PROXIES=10.9.8.7", ""},
 	}
 	for _, c := range cases {
 		st := nativeProxies(t, c.unit)
@@ -1146,8 +1166,48 @@ func TestNativeReconfigureKeepsAValueTheUserSet(t *testing.T) {
 		in := quiet()
 		neverAsk(t, in)
 		value, omit, err := in.nativeProxiesInput(context.Background(), st)
-		if err != nil || value != "" || omit || st.TrustedProxies != nil {
+		if err != nil || value != c.value || omit != (c.value == "") || st.TrustedProxies != nil {
 			t.Fatalf("%s: %q, %v, %v", c.name, value, omit, err)
+		}
+		unit := renderedUnit(t, st, value, omit)
+		if c.value == "" && strings.Contains(unit, "TRUSTED_PROXIES") {
+			t.Fatalf("%s: the unit sets TRUSTED_PROXIES:\n%s", c.name, unit)
+		}
+		if c.value != "" && (strings.Count(unit, "TRUSTED_PROXIES") != 1 || !strings.Contains(unit, render.SystemdQuote("TRUSTED_PROXIES="+c.value))) {
+			t.Fatalf("%s: the unit does not keep %s:\n%s", c.name, c.value, unit)
+		}
+	}
+}
+
+func TestNativeReconfigureWithoutAUnitOmitsTheValue(t *testing.T) {
+	st := nativeProxies(t, oldUnit)
+	if err := os.Remove(tmUnitPath); err != nil {
+		t.Fatal(err)
+	}
+	in := quiet()
+	neverAsk(t, in)
+	value, omit, err := in.nativeProxiesInput(context.Background(), st)
+	if err != nil || value != "" || !omit || st.TrustedProxies != nil {
+		t.Fatalf("%q, %v, %v", value, omit, err)
+	}
+	if unit := renderedUnit(t, st, value, omit); strings.Contains(unit, "TRUSTED_PROXIES") {
+		t.Fatalf("the unit sets TRUSTED_PROXIES:\n%s", unit)
+	}
+}
+
+func TestNativeReconfigureRefusesAUnitValueItCannotKeep(t *testing.T) {
+	for _, line := range []string{
+		"Environment=\"TRUSTED_PROXIES=*\"\n",
+		"Environment=\"TRUSTED_PROXIES=10.0.0.1\n",
+		"Environment=TRUSTED_PROXIES=10.0.0.1\\x20\n",
+		"EnvironmentFile=/etc/TRUSTED_PROXIES\n",
+	} {
+		st := nativeProxies(t, oldUnit+line)
+		in := quiet()
+		neverAsk(t, in)
+		value, omit, err := in.nativeProxiesInput(context.Background(), st)
+		if err == nil || value != "" || omit {
+			t.Fatalf("%q: %q, %v, %v", line, value, omit, err)
 		}
 	}
 }

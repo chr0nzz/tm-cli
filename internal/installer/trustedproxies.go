@@ -414,8 +414,86 @@ func (in *Installer) saveState(st *state.State) {
 	}
 }
 
-func unitHasProxies(unit, env []byte, show string) bool {
-	return bytes.Contains(unit, []byte(trustedProxiesKey+"=")) || strings.Contains(show, trustedProxiesKey+"=") || envHasKey(env, trustedProxiesKey)
+func unitHasProxies(env []byte, show string) bool {
+	return strings.Contains(show, trustedProxiesKey+"=") || envHasKey(env, trustedProxiesKey)
+}
+
+func systemdWords(s string) ([]string, error) {
+	var words []string
+	var cur strings.Builder
+	in, quote := false, rune(0)
+	rs := []rune(s)
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		switch {
+		case r == '\\':
+			if i+1 >= len(rs) {
+				return nil, errors.New("a line ends with a backslash")
+			}
+			next := rs[i+1]
+			if next != '\\' && next != '"' && next != '\'' {
+				return nil, fmt.Errorf("unsupported escape \\%c", next)
+			}
+			cur.WriteRune(next)
+			in = true
+			i++
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote, in = r, true
+		case unicode.IsSpace(r):
+			if in {
+				words = append(words, cur.String())
+				cur.Reset()
+				in = false
+			}
+		default:
+			cur.WriteRune(r)
+			in = true
+		}
+	}
+	if quote != 0 {
+		return nil, errors.New("an unclosed quote")
+	}
+	if in {
+		words = append(words, cur.String())
+	}
+	return words, nil
+}
+
+func unitProxies(unit []byte) (string, bool, error) {
+	var value string
+	found := false
+	for _, raw := range strings.Split(string(unit), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || line[0] == '#' || line[0] == ';' || !strings.Contains(line, trustedProxiesKey) {
+			continue
+		}
+		key, rest, ok := strings.Cut(line, "=")
+		if !ok || strings.TrimSpace(key) != "Environment" {
+			return "", false, fmt.Errorf("%s is in a line tm cannot read", trustedProxiesKey)
+		}
+		words, err := systemdWords(rest)
+		if err != nil {
+			return "", false, fmt.Errorf("%s is in a line tm cannot read: %w", trustedProxiesKey, err)
+		}
+		for _, w := range words {
+			if v, ok := strings.CutPrefix(w, trustedProxiesKey+"="); ok {
+				value, found = strings.ReplaceAll(v, "%%", "%"), true
+			}
+		}
+	}
+	if !found {
+		return "", false, nil
+	}
+	if err := answers.CheckTrustedProxies(value); err != nil {
+		return "", false, err
+	}
+	return value, true, nil
 }
 
 func (in *Installer) nativeProxiesInput(ctx context.Context, st *state.State) (string, bool, error) {
@@ -429,11 +507,18 @@ func (in *Installer) nativeProxiesInput(ctx context.Context, st *state.State) (s
 	}
 	unit, err := host.ReadFile(tmUnitPath)
 	if err != nil {
-		return "", false, nil
+		return "", true, nil
+	}
+	value, inUnit, err := unitProxies(unit)
+	if err != nil {
+		return "", false, fmt.Errorf("%s: %w: move it to a drop-in with systemctl edit %s, then run tm reconfigure again", tmUnitPath, err, nativeUnit)
+	}
+	if inUnit {
+		return value, false, nil
 	}
 	env, _ := host.ReadFile(tmEnvPath)
-	if unitHasProxies(unit, env, serviceEnvironment(ctx)) {
-		return "", false, nil
+	if unitHasProxies(env, serviceEnvironment(ctx)) {
+		return "", true, nil
 	}
 	value, rec, err := in.chooseProxies(render.LoopbackProxies, "add Environment=\""+trustedProxiesKey+"=<addresses>\" with systemctl edit "+nativeUnit)
 	if err != nil {
