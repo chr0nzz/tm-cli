@@ -303,7 +303,7 @@ tm sets `TRUSTED_PROXIES`, so Traefik Manager reads forwarding headers only from
 
 | Install | Value | Where |
 |---|---|---|
-| `full`, `tm-docker` | Subnets of `network.name` (IPv4, then IPv6), read with `docker network inspect` after the first start, then only `traefik-manager` is recreated | `.env`, passed as `TRUSTED_PROXIES=${TRUSTED_PROXIES:-}` |
+| `full`, `tm-docker` | Subnets of `network.name` (IPv4, then IPv6), read with `docker network inspect` after `docker compose up --no-start`, before the first start | `.env`, passed as `TRUSTED_PROXIES=${TRUSTED_PROXIES:-}` |
 | `tm-docker` with a native Traefik | `127.0.0.1,::1` | `.env` |
 | `full-native`, `tm-native` | `127.0.0.1,::1` | `Environment=` in `traefik-manager.service` |
 | Agent modes | Not set | - |
