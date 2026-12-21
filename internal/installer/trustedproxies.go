@@ -496,13 +496,27 @@ func unitProxies(unit []byte) (string, bool, error) {
 	return value, true, nil
 }
 
+func recordedNativeValue(v string) (string, bool) {
+	if v == answers.V1TrustedProxies {
+		return v, true
+	}
+	parsed, err := answers.ParseTrustedProxies(v)
+	if err != nil || parsed != v {
+		return "", false
+	}
+	return v, true
+}
+
 func (in *Installer) nativeProxiesInput(ctx context.Context, st *state.State) (string, bool, error) {
 	if rec := st.TrustedProxies; rec != nil {
 		if rec.Ignore {
 			return "", true, nil
 		}
 		if rec.Value != "" {
-			return rec.Value, false, nil
+			if v, ok := recordedNativeValue(rec.Value); ok {
+				return v, false, nil
+			}
+			in.UI.Warn("the " + trustedProxiesKey + " value in tm state is not a valid list, tm ignores it")
 		}
 	}
 	unit, err := host.ReadFile(tmUnitPath)

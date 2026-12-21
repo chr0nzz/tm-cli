@@ -1212,6 +1212,37 @@ func TestNativeReconfigureRefusesAUnitValueItCannotKeep(t *testing.T) {
 	}
 }
 
+func TestNativeReconfigureIgnoresABadValueInState(t *testing.T) {
+	for _, c := range []struct {
+		value string
+		ok    bool
+	}{
+		{answers.V1TrustedProxies, true},
+		{render.LoopbackProxies, true},
+		{"10.9.8.7", true},
+		{"0.0.0.0/0", false},
+		{"1.0.0.0/4", false},
+		{"*", false},
+		{"10.9.8.7\"\nExecStartPre=/bin/true", false},
+		{"10.9.8.7,10.9.8.7", false},
+	} {
+		st := nativeProxies(t, oldUnit)
+		st.TrustedProxies = &state.TrustedProxies{Value: c.value}
+		in := quiet()
+		q := asking(in, ProxiesDetected, "", nil)
+		value, omit, err := in.nativeProxiesInput(context.Background(), st)
+		if err != nil || omit {
+			t.Fatalf("%q: %q, %v, %v", c.value, value, omit, err)
+		}
+		if c.ok && (value != c.value || len(q.calls) != 0) {
+			t.Fatalf("%q: got %q, asked %d", c.value, value, len(q.calls))
+		}
+		if !c.ok && (value != render.LoopbackProxies || len(q.calls) != 1) {
+			t.Fatalf("%q: used %q, asked %d", c.value, value, len(q.calls))
+		}
+	}
+}
+
 func TestNativeUpdateNeverTouchesTheUnit(t *testing.T) {
 	st := nativeProxies(t, oldUnit)
 	st.Own(render.NativeUnitPath, []byte(oldUnit))
