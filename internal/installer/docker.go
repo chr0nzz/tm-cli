@@ -38,7 +38,7 @@ func (in *Installer) installDocker(ctx context.Context, a *answers.Answers, out 
 		if err := in.enableRestartWatcher(ctx, a); err != nil {
 			return err
 		}
-		in.setTrustedProxies(ctx, a, st)
+		_, _ = in.setTrustedProxies(ctx, a, st, proxiesInstall)
 	}
 	in.UI.Step("Pulling images")
 	if err := in.compose(ctx, a.Dir, "pull"); err != nil {

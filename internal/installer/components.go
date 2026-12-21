@@ -244,21 +244,12 @@ func (in *Installer) UpdateComponents(ctx context.Context, st *state.State, opts
 		}
 		return in.updateNativeTraefikComponents(ctx, st, opts)
 	}
-	updated, answered, unit := false, false, false
+	updated, answered := false, false
 	if opts.wants(ComponentApp) {
 		var err error
-		if unit, err = in.updateUnitProxies(ctx, st); err != nil {
-			return err
-		}
 		answered = in.answersDirectly(ctx, st)
 		if updated, err = in.updateApp(ctx, st); err != nil {
 			return err
-		}
-		if unit && !updated {
-			if err := systemctl(ctx, "restart", nativeUnit); err != nil {
-				return err
-			}
-			in.UI.OK("traefik-manager restarted")
 		}
 	}
 	if err := in.updateNativeParts(ctx, st, opts); err != nil {

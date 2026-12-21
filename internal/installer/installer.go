@@ -24,6 +24,7 @@ type Installer struct {
 	Force           bool
 	AllowUnverified bool
 	Confirm         func(prompt string, def bool) (bool, error)
+	AskProxies      func(q ProxiesQuestion) (ProxiesChoice, string, error)
 	TempPassword    string
 	TraefikVersion  string
 	bouncer         render.BouncerPlan
@@ -101,6 +102,9 @@ func (in *Installer) Install(ctx context.Context, a *answers.Answers, opts Optio
 		}
 	}
 	st := state.New(a, in.Version, composeCmd)
+	if nativeTM(a.Mode) {
+		st.TrustedProxies = &state.TrustedProxies{Value: render.LoopbackProxies, Detected: true}
+	}
 	switch a.Mode {
 	case answers.ModeFullNative:
 		if err := in.installFullNative(ctx, a, out, st); err != nil {
