@@ -1371,3 +1371,24 @@ func TestReadEnvReadsARootOwnedEnvWithoutFollowingLinks(t *testing.T) {
 		t.Fatalf("ran %q", got)
 	}
 }
+
+func TestComposeIgnoresATrustedProxiesExport(t *testing.T) {
+	a, _ := proxiesFixture(t, answers.ModeFull)
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	script := filepath.Join(bin, "compose")
+	body := "#!/bin/sh\nprintf '%s|%s\\n' \"${TRUSTED_PROXIES-unset}\" \"${TM_KEEP-unset}\" >> '" + log + "'\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRUSTED_PROXIES", "0.0.0.0/0")
+	t.Setenv("TM_KEEP", "yes")
+	in := quiet()
+	in.Compose = []string{script}
+	if err := in.compose(context.Background(), a.Dir, "up", "-d"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, log); got != "unset|yes\n" {
+		t.Fatalf("compose saw %q", got)
+	}
+}

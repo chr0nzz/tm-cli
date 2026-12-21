@@ -108,10 +108,22 @@ func (in *Installer) composeCmd(ctx context.Context, dir string, args ...string)
 	full = append(full, args...)
 	cmd := host.Command(ctx, in.Compose[0], full...)
 	cmd.Dir = dir
+	cmd.Env = environWithout(os.Environ(), trustedProxiesKey)
 	if err != nil {
 		cmd.Err = err
 	}
 	return cmd
+}
+
+func environWithout(env []string, key string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if k, _, _ := strings.Cut(kv, "="); k == key {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 func (in *Installer) composeQuery(ctx context.Context, dir string, args ...string) *exec.Cmd {
