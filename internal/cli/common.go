@@ -43,6 +43,9 @@ func newInstaller(u *ui.UI, yes bool) *installer.Installer {
 		}
 		return confirm(prompt, def)
 	}
+	if ui.Interactive() {
+		in.AskProxies = askProxies
+	}
 	return in
 }
 

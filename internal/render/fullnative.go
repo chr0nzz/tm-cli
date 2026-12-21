@@ -50,8 +50,8 @@ func newTraefikUnitView(a *answers.Answers) traefikUnitView {
 	return v
 }
 
-func newFullNativeTMView(a *answers.Answers) nativeView {
-	v := baseNativeView(a)
+func newFullNativeTMView(a *answers.Answers, proxies string) nativeView {
+	v := baseNativeView(a, proxies)
 	v.OptionalEnv = append(v.OptionalEnv, SystemdQuote("TRAEFIK_API_URL=http://127.0.0.1:"+a.Network.TraefikAPIPort))
 	if a.Mounts.Certs {
 		v.OptionalEnv = append(v.OptionalEnv, SystemdQuote("ACME_JSON_PATH="+a.Mounts.AcmePath))
@@ -87,7 +87,7 @@ func nativeCrowdSecEnv(a *answers.Answers) []string {
 	return env
 }
 
-func renderFullNative(a *answers.Answers, plan BouncerPlan) (*Output, error) {
+func renderFullNative(a *answers.Answers, plan BouncerPlan, proxies string) (*Output, error) {
 	tls := a.TLS.Method != answers.TLSNone
 	single := a.Config.Layout == answers.LayoutSingle
 	restart := a.UsesRestart()
@@ -107,7 +107,7 @@ func renderFullNative(a *answers.Answers, plan BouncerPlan) (*Output, error) {
 	}
 	b.systemTmpl(answers.DefaultStaticConfigPath, 0o644, "traefik.yml.tmpl", newNativeTraefikView(a, plan))
 	b.systemTmpl(TraefikUnitPath, 0o644, "traefik.service.tmpl", newTraefikUnitView(a))
-	b.systemTmpl(NativeUnitPath, 0o644, "tm.service.tmpl", newFullNativeTMView(a))
+	b.systemTmpl(NativeUnitPath, 0o644, "tm.service.tmpl", newFullNativeTMView(a, proxies))
 	if restart {
 		w := restartWatcherView{
 			SignalFile:    a.Restart.SignalFile,

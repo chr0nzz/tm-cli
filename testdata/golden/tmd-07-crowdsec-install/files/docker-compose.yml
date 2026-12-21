@@ -21,6 +21,7 @@ services:
       - ./config/dynamic.yml:/app/config/dynamic.yml
     environment:
       - COOKIE_SECURE=true
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
       - CROWDSEC_LAPI_URL=http://crowdsec:8080
       - CROWDSEC_API_KEY=${CROWDSEC_API_KEY}
       - CROWDSEC_MACHINE_ID=traefik-manager
