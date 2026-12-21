@@ -1163,3 +1163,53 @@ func TestNativeUpdateNeverTouchesTheUnit(t *testing.T) {
 		t.Fatalf("update changed the unit:\n%s\n%s", readFile(t, tmUnitPath), out)
 	}
 }
+
+func TestReconfigureInputCarriesTheNativeChoice(t *testing.T) {
+	for _, c := range []struct {
+		rec   state.TrustedProxies
+		value string
+		omit  bool
+	}{
+		{state.TrustedProxies{Value: answers.V1TrustedProxies}, answers.V1TrustedProxies, false},
+		{state.TrustedProxies{Ignore: true}, "", true},
+	} {
+		st := nativeProxies(t, oldUnit)
+		st.TrustedProxies = &c.rec
+		a := st.Answers.Clone()
+		input, err := quiet().reconfigureInput(context.Background(), st, a, "", render.Static{})
+		if err != nil || input.Proxies != c.value || input.NoProxies != c.omit || input.Answers != a {
+			t.Fatalf("%+v: input %q %v, %v", c.rec, input.Proxies, input.NoProxies, err)
+		}
+	}
+	a, st := proxiesFixture(t, answers.ModeFull)
+	st.TrustedProxies = &state.TrustedProxies{Ignore: true}
+	if input, _ := quiet().reconfigureInput(context.Background(), st, a, "", render.Static{}); input.Proxies != "" || input.NoProxies {
+		t.Fatal("a docker install got a native unit value")
+	}
+}
+
+func TestUpdateStaysQuietAboutAValueItDoesNotOwn(t *testing.T) {
+	removed := savedState(t, dockerAnswers(t))
+	writeCompose(t, removed)
+	removed.TrustedProxies = &state.TrustedProxies{Value: "172.18.0.0/16", Detected: true}
+	writeFile(t, filepath.Join(removed.Dir, ".env"), "A='1'\n", 0o600)
+
+	linked := savedState(t, dockerAnswers(t))
+	writeCompose(t, linked)
+	victim := filepath.Join(t.TempDir(), "victim")
+	writeFile(t, victim, "A='1'\n", 0o600)
+	if err := os.Symlink(victim, filepath.Join(linked.Dir, ".env")); err != nil {
+		t.Fatal(err)
+	}
+	for name, st := range map[string]*state.State{"removed by hand": removed, "unset with a symlinked .env": linked} {
+		calls := stubSubnets(t, "172.29.0.0/16\n", nil)
+		in, out := loud()
+		neverAsk(t, in)
+		if changed, err := in.setTrustedProxies(context.Background(), st.Answers.Clone(), st, proxiesUpdate); changed || err != nil {
+			t.Fatalf("%s: changed %v, %v", name, changed, err)
+		}
+		if got := readFile(t, filepath.Join(st.Dir, ".env")); got != "A='1'\n" || len(*calls) != 0 || out.Len() != 0 {
+			t.Fatalf("%s: .env %q, inspected %v, printed:\n%s", name, got, *calls, out)
+		}
+	}
+}

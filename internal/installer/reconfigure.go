@@ -35,6 +35,17 @@ func validateFor(a *answers.Answers) error {
 	return err
 }
 
+func (in *Installer) reconfigureInput(ctx context.Context, st *state.State, a *answers.Answers, user string, static render.Static) (render.Input, error) {
+	input := render.Input{Answers: a, User: user, Static: static}
+	if nativeTM(a.Mode) {
+		var err error
+		if input.Proxies, input.NoProxies, err = in.nativeProxiesInput(ctx, st); err != nil {
+			return input, err
+		}
+	}
+	return input, nil
+}
+
 func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func(a *answers.Answers) error) error {
 	if err := in.prepare(st); err != nil {
 		return err
@@ -72,11 +83,9 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 			}
 		}
 	}
-	input := render.Input{Answers: a, User: user, Static: static}
-	if nativeTM(a.Mode) {
-		if input.Proxies, input.NoProxies, err = in.nativeProxiesInput(ctx, st); err != nil {
-			return err
-		}
+	input, err := in.reconfigureInput(ctx, st, a, user, static)
+	if err != nil {
+		return err
 	}
 	var created []string
 	if a.NativeTraefik() {

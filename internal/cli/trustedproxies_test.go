@@ -41,10 +41,24 @@ func TestProxiesPrompt(t *testing.T) {
 		{"own list", detected, []string{"j", "\r", "100.64.0.5,192.168.1.0/24", "\r"}, installer.ProxiesCustom, "100.64.0.5,192.168.1.0/24"},
 		{"a bad list is asked again", detected, []string{"j", "\r", "0.0.0.0/0", "\r", strings.Repeat("\x7f", 9), "100.64.0.5", "\r"}, installer.ProxiesCustom, "100.64.0.5"},
 	}
+	type answer struct {
+		choice installer.ProxiesChoice
+		custom string
+		err    error
+	}
 	for _, c := range cases {
-		choice, custom, err := askProxiesWith(typeKeys(c.keys...), io.Discard, c.q)
-		if err != nil || choice != c.choice || custom != c.custom {
-			t.Errorf("%s: got %d %q %v", c.name, choice, custom, err)
+		done := make(chan answer, 1)
+		go func() {
+			choice, custom, err := askProxiesWith(typeKeys(c.keys...), io.Discard, c.q)
+			done <- answer{choice, custom, err}
+		}()
+		select {
+		case got := <-done:
+			if got.err != nil || got.choice != c.choice || got.custom != c.custom {
+				t.Errorf("%s: got %d %q %v", c.name, got.choice, got.custom, got.err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Errorf("%s: the prompt is still waiting", c.name)
 		}
 	}
 }

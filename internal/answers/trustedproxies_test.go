@@ -2,6 +2,7 @@ package answers
 
 import (
 	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -54,7 +55,7 @@ func TestCheckTrustedProxiesAcceptsTheV1DefaultOnly(t *testing.T) {
 	if _, err := ParseTrustedProxies(V1TrustedProxies); err == nil {
 		t.Fatal("a user list as wide as fc00::/7 is accepted")
 	}
-	for _, bad := range []string{"*", "0.0.0.0/0", "::/0", "10.0.0.1\"", "", "a"} {
+	for _, bad := range []string{"*", "0.0.0.0/0", "::/0", "10.0.0.1\"", "", "a", "::ffff:0.0.0.0/64", "::ffff:10.0.0.0/90"} {
 		if CheckTrustedProxies(bad) == nil {
 			t.Errorf("%q accepted", bad)
 		}
@@ -81,5 +82,18 @@ func TestCheckProxyPrefix(t *testing.T) {
 	}
 	if CheckProxyPrefix(netip.Prefix{}) == nil {
 		t.Error("an invalid prefix is accepted")
+	}
+}
+
+func TestEveryAddressIsNamedAsSuch(t *testing.T) {
+	for _, in := range []string{"*", "0.0.0.0/0", "::/0", "10.0.0.1,*"} {
+		if _, err := ParseTrustedProxies(in); err == nil || !strings.Contains(err.Error(), "every") {
+			t.Errorf("%q: %v", in, err)
+		}
+	}
+	for _, p := range []string{"0.0.0.0/0", "::/0"} {
+		if err := CheckProxyPrefix(netip.MustParsePrefix(p)); err == nil || !strings.Contains(err.Error(), "every address") {
+			t.Errorf("%s: %v", p, err)
+		}
 	}
 }
