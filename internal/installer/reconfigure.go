@@ -246,6 +246,9 @@ func (in *Installer) Reconfigure(ctx context.Context, st *state.State, edit func
 			return err
 		}
 		in.UI.OK("services updated")
+		if err := in.trustTMProxy(ctx, a, st); err != nil {
+			return err
+		}
 		if !a.Mode.IsAgent() && a.CrowdSec.Mode == answers.CrowdSecInstall && prev.CrowdSec.Mode != answers.CrowdSecInstall && a.CrowdSec.MachineID != "" {
 			in.registerCrowdSecMachine(ctx, a.CrowdSec.MachineID, a.Secrets[answers.SecretCrowdSecMachinePassword])
 		}

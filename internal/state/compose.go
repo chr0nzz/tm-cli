@@ -373,3 +373,12 @@ func imageTag(image string) string {
 	}
 	return ""
 }
+
+func ServiceEnv(data []byte, name, key string) (string, bool, error) {
+	c, err := parseCompose(data)
+	if err != nil {
+		return "", false, err
+	}
+	v, ok := c.find(name).env(key)
+	return v, ok, nil
+}
