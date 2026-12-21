@@ -297,6 +297,26 @@ A CrowdSec update upgrades only the `crowdsec` package (apt, dnf, yum, zypper), 
 
 ---
 
+## Trusted proxies
+
+tm sets `TRUSTED_PROXIES`, so Traefik Manager reads forwarding headers only from the proxy in front of it.
+
+| Install | Value | Where |
+|---|---|---|
+| `full`, `tm-docker` | Subnets of `network.name` (IPv4, then IPv6), read with `docker network inspect` after the first start, then only `traefik-manager` is recreated | `.env`, passed as `TRUSTED_PROXIES=${TRUSTED_PROXIES:-}` |
+| `tm-docker` with a native Traefik | `127.0.0.1,::1` | `.env` |
+| `full-native`, `tm-native` | `127.0.0.1,::1` | `Environment=` in `traefik-manager.service` |
+| Agent modes | Not set | - |
+
+| Case | tm |
+|---|---|
+| Already set in `.env`, the compose file, an override file, the env file or a drop-in | Keeps it. `tm update` and `tm reconfigure` never change it |
+| Not set, on `tm update` or `tm reconfigure` | Sets it. Adds it to `docker-compose.yml` or the unit when tm wrote that file and it was not changed since, otherwise prints what to add |
+| Subnet cannot be read | Writes nothing, warns, and Traefik Manager keeps its default. The install still completes |
+| Traefik on another host, or Traefik in Docker in front of `tm-native` | Set `TRUSTED_PROXIES` to its address yourself |
+
+---
+
 ## Socket proxy
 
 `restart.method: proxy` adds a `socket-proxy` service (`tecnativa/docker-socket-proxy`, pinned) to the modes that run their own proxy (`full`, `tm-docker`, `agent-docker-traefik`):
@@ -376,7 +396,7 @@ Secrets stay in the compose file or unit until the first `tm reconfigure`, which
 
 ## What gets created
 
-`.env` holds the secrets (mode 600) and is only written when there are any. `.tm/state.yml` is tm's record of the install, without secrets. Configs, backups, `acme.json`, `traefik.yml` and logs are not tm-owned: `reconfigure` leaves them alone and `uninstall` keeps them unless you `--purge`. A file you edited by hand is never overwritten or removed without being offered first.
+`.env` holds the secrets and `TRUSTED_PROXIES` (mode 600). `.tm/state.yml` is tm's record of the install, without secrets. Configs, backups, `acme.json`, `traefik.yml` and logs are not tm-owned: `reconfigure` leaves them alone and `uninstall` keeps them unless you `--purge`. A file you edited by hand is never overwritten or removed without being offered first.
 
 ```
 ~/traefik-stack/                          full
