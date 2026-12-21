@@ -267,6 +267,7 @@ func TestSetTrustedProxiesUsesOnlyTheNetworkTraefikManagerJoins(t *testing.T) {
 		{"an override that adds a network", "", "services:\n  traefik-manager:\n    networks:\n      - lan\n"},
 		{"an override that renames the network", "", "networks:\n  NET:\n    name: elsewhere\n"},
 		{"an override with network_mode", "", "services:\n  traefik-manager:\n    network_mode: host\n"},
+		{"an override of a renamed service key", "networks:\n  NET:\n    name: NET\nservices:\n  tm:\n    image: ghcr.io/chr0nzz/traefik-manager:latest\n    networks:\n      - NET\n" + ref, "services:\n  tm:\n    networks:\n      - lan\n"},
 	}
 	for _, c := range cases {
 		a, st := proxiesFixture(t, answers.ModeFull)

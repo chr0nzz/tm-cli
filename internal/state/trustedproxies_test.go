@@ -27,12 +27,15 @@ func TestServiceNetworks(t *testing.T) {
 		{"project scoped name", "    networks:\n      - plain\n", "", true},
 	}
 	for _, c := range cases {
-		got, err := ServiceNetworks([]byte(head+c.body), "traefik-manager")
-		if c.fails != (err != nil) || strings.Join(got, ",") != c.want {
-			t.Errorf("%s: got %v, %v", c.name, got, err)
+		got, key, err := ServiceNetworks([]byte(head+c.body), "traefik-manager")
+		if c.fails != (err != nil) || strings.Join(got, ",") != c.want || !c.fails && key != "traefik-manager" {
+			t.Errorf("%s: got %v, %q, %v", c.name, got, key, err)
 		}
 	}
-	if _, err := ServiceNetworks([]byte("services:\n  traefik:\n    image: traefik\n"), "traefik-manager"); err == nil {
+	if _, key, err := ServiceNetworks([]byte("networks:\n  n:\n    name: n\nservices:\n  tm:\n    image: ghcr.io/chr0nzz/traefik-manager:latest\n    networks: [n]\n"), "traefik-manager"); err != nil || key != "tm" {
+		t.Errorf("renamed service: key %q, %v", key, err)
+	}
+	if _, _, err := ServiceNetworks([]byte("services:\n  traefik:\n    image: traefik\n"), "traefik-manager"); err == nil {
 		t.Error("a compose file without traefik-manager is accepted")
 	}
 }
@@ -48,8 +51,25 @@ func TestChangesNetworks(t *testing.T) {
 		"services: [": true,
 	}
 	for body, want := range cases {
-		if got, _ := ChangesNetworks([]byte(body), "traefik-manager"); got != want {
+		if got, _ := ChangesNetworks([]byte(body), "traefik-manager", "traefik-manager"); got != want {
 			t.Errorf("%q: got %v", body, got)
+		}
+	}
+	keyed := []struct {
+		body, key string
+		want      bool
+	}{
+		{"services:\n  tm:\n    networks: [x]\n", "tm", true},
+		{"services:\n  tm:\n    network_mode: host\n", "tm", true},
+		{"services:\n  tm:\n    environment: [A=1]\n", "tm", false},
+		{"services:\n  traefik:\n    networks: [x]\n", "tm", false},
+		{"services:\n  traefik:\n    networks: [x]\n", "", true},
+		{"services:\n  traefik:\n    network_mode: host\n", "", true},
+		{"services:\n  traefik:\n    environment: [A=1]\n", "", false},
+	}
+	for _, c := range keyed {
+		if got, _ := ChangesNetworks([]byte(c.body), "traefik-manager", c.key); got != c.want {
+			t.Errorf("%q with key %q: got %v", c.body, c.key, got)
 		}
 	}
 }

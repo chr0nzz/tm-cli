@@ -109,7 +109,7 @@ func checkTMNetwork(dir, want string) error {
 	if err != nil {
 		return err
 	}
-	names, err := state.ServiceNetworks(data, tmService)
+	names, svcKey, err := state.ServiceNetworks(data, tmService)
 	if err != nil {
 		return err
 	}
@@ -131,7 +131,7 @@ func checkTMNetwork(dir, want string) error {
 	if err != nil {
 		return err
 	}
-	if changes, err := state.ChangesNetworks(data, tmService); changes || err != nil {
+	if changes, err := state.ChangesNetworks(data, tmService, svcKey); changes || err != nil {
 		return fmt.Errorf("%s changes the networks of %s", filepath.Base(override), tmService)
 	}
 	return nil
