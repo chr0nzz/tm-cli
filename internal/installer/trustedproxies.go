@@ -529,8 +529,11 @@ func (in *Installer) nativeProxiesInput(ctx context.Context, st *state.State) (s
 		}
 	}
 	unit, err := host.ReadFile(tmUnitPath)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return "", true, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("%s: tm cannot read it to check %s: %w: fix the file, then run tm reconfigure again", tmUnitPath, trustedProxiesKey, err)
 	}
 	value, inUnit, err := unitProxies(unit)
 	if err != nil {

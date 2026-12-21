@@ -1196,6 +1196,22 @@ func TestNativeReconfigureWithoutAUnitOmitsTheValue(t *testing.T) {
 	}
 }
 
+func TestNativeReconfigureStopsWhenTheUnitCannotBeRead(t *testing.T) {
+	st := nativeProxies(t, oldUnit)
+	if err := os.Remove(tmUnitPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(tmUnitPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	in := quiet()
+	neverAsk(t, in)
+	value, omit, err := in.nativeProxiesInput(context.Background(), st)
+	if err == nil || value != "" || omit || !strings.Contains(err.Error(), tmUnitPath) {
+		t.Fatalf("%q, %v, %v", value, omit, err)
+	}
+}
+
 func TestNativeReconfigureRefusesAUnitValueItCannotKeep(t *testing.T) {
 	for _, line := range []string{
 		"Environment=\"TRUSTED_PROXIES=*\"\n",
