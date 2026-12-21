@@ -52,6 +52,9 @@ const (
 	traefikAcmeJSON     = "/etc/traefik/acme.json"
 	crowdsecBouncerFull = "BOUNCER_KEY_traefikmanager"
 	crowdsecBouncerTMA  = "BOUNCER_KEY_tma"
+	TrustedProxiesKey   = "TRUSTED_PROXIES"
+	LoopbackProxies     = "127.0.0.1,::1"
+	trustedProxiesRef   = TrustedProxiesKey + "=${" + TrustedProxiesKey + ":-}"
 )
 
 func Render(in Input) (*Output, error) {

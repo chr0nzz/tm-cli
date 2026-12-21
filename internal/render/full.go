@@ -146,7 +146,7 @@ func newFullView(a *answers.Answers) fullView {
 }
 
 func tmEnv(a *answers.Answers, static, proxy, pill, single bool) []string {
-	env := []string{"COOKIE_SECURE=" + boolString(a.TLS.Method != answers.TLSNone)}
+	env := []string{"COOKIE_SECURE=" + boolString(a.TLS.Method != answers.TLSNone), trustedProxiesRef}
 	if !single {
 		env = append(env, "CONFIG_DIR=/app/config/dynamic")
 	}

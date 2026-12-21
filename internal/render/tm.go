@@ -107,6 +107,7 @@ type nativeView struct {
 	HomeEnv       string
 	BackupEnv     string
 	SettingsEnv   string
+	ProxiesEnv    string
 	DataDir       string
 	Port          string
 	ConfigEnv     string
@@ -123,6 +124,7 @@ func baseNativeView(a *answers.Answers) nativeView {
 		HomeEnv:       SystemdQuote("HOME=" + a.Native.InstallDir),
 		BackupEnv:     SystemdQuote("BACKUP_DIR=" + filepath.Join(a.Native.DataDir, "backups")),
 		SettingsEnv:   SystemdQuote("SETTINGS_PATH=" + filepath.Join(a.Native.DataDir, "manager.yml")),
+		ProxiesEnv:    SystemdQuote(TrustedProxiesKey + "=" + LoopbackProxies),
 		DataDir:       a.Native.DataDir,
 		Port:          a.Native.Port,
 		ConfigEnv:     nativeConfigEnv(a),

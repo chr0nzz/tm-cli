@@ -44,6 +44,7 @@ services:
       - ./traefik/config/dynamic.yml:/app/config/dynamic.yml
     environment:
       - COOKIE_SECURE=true
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
       - STATIC_CONFIG_PATH=/app/traefik.yml
       - RESTART_METHOD=socket
       - TRAEFIK_CONTAINER=traefik

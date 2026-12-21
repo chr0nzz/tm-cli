@@ -14,6 +14,7 @@ ExecStart="/opt/traefik-manager/venv/bin/gunicorn" \
 Environment="CONFIG_DIR=/etc/traefik/conf.d"
 Environment="BACKUP_DIR=/var/lib/traefik-manager/backups"
 Environment="SETTINGS_PATH=/var/lib/traefik-manager/manager.yml"
+Environment="TRUSTED_PROXIES=127.0.0.1,::1"
 Environment="COOKIE_SECURE=false"
 Environment="ACME_JSON_PATH=/etc/traefik/acme.json"
 Environment="ACCESS_LOG_PATH=/var/log/traefik/access.log"
