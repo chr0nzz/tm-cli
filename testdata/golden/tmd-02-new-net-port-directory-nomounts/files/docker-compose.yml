@@ -18,4 +18,5 @@ services:
       - ./config:/app/config/dynamic
     environment:
       - COOKIE_SECURE=false
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
       - CONFIG_DIR=/app/config/dynamic

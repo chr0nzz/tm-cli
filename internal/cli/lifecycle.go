@@ -295,7 +295,8 @@ login, which also leaves the /setup page open until a password is set there.`,
 			}
 			u.Blank()
 			if random {
-				u.Warn("this form leaves /setup open until a password is set there, see https://traefik-manager.xyzlab.dev/reset-password")
+				u.OK("log in with the temporary password above and choose a new one")
+				u.Warn("before Traefik Manager v1.17.0, /setup stays open until a password is set there, see https://traefik-manager.xyzlab.dev/reset-password")
 			} else {
 				u.OK("log in with the new password, no forced change and /setup stays closed")
 			}

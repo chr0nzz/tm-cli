@@ -107,6 +107,7 @@ type nativeView struct {
 	HomeEnv       string
 	BackupEnv     string
 	SettingsEnv   string
+	ProxiesEnv    string
 	DataDir       string
 	Port          string
 	ConfigEnv     string
@@ -114,7 +115,7 @@ type nativeView struct {
 	OptionalEnv   []string
 }
 
-func baseNativeView(a *answers.Answers) nativeView {
+func baseNativeView(a *answers.Answers, proxies string) nativeView {
 	return nativeView{
 		User:          "traefik-manager",
 		InstallDir:    a.Native.InstallDir,
@@ -123,6 +124,7 @@ func baseNativeView(a *answers.Answers) nativeView {
 		HomeEnv:       SystemdQuote("HOME=" + a.Native.InstallDir),
 		BackupEnv:     SystemdQuote("BACKUP_DIR=" + filepath.Join(a.Native.DataDir, "backups")),
 		SettingsEnv:   SystemdQuote("SETTINGS_PATH=" + filepath.Join(a.Native.DataDir, "manager.yml")),
+		ProxiesEnv:    proxies,
 		DataDir:       a.Native.DataDir,
 		Port:          a.Native.Port,
 		ConfigEnv:     nativeConfigEnv(a),
@@ -143,11 +145,11 @@ type restartWatcherView struct {
 	ServiceArg    string
 }
 
-func renderTMNative(a *answers.Answers, user string, plan BouncerPlan) (*Output, error) {
+func renderTMNative(a *answers.Answers, user string, plan BouncerPlan, proxies string) (*Output, error) {
 	static := a.Mounts.StaticConfig
 	pill := static && a.Restart.Method == answers.RestartPoisonPill
 	socket := static && a.Restart.Method == answers.RestartSocket
-	v := baseNativeView(a)
+	v := baseNativeView(a, proxies)
 	if !a.Native.ServiceUser {
 		if user == "" {
 			return nil, errors.New("render: a user name is required when native.service_user is false")

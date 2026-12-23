@@ -145,6 +145,7 @@ func newTMNativeView(a *answers.Answers, user string) tmNativeView {
 		"GUNICORN_BIND="+a.ManagerHostPort(),
 		"COOKIE_SECURE="+boolString(a.Hosts.Manager != "" || a.TLS.Method != answers.TLSNone),
 		"TRAEFIK_API_URL=http://127.0.0.1:"+a.Network.TraefikAPIPort,
+		trustedProxiesRef,
 	)
 	if !single {
 		v.Env = append(v.Env, "CONFIG_DIR="+containerDynamicDir)

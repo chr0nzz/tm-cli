@@ -55,6 +55,7 @@ type service struct {
 	Volumes       []mount        `yaml:"volumes"`
 	Ports         []portMap      `yaml:"ports"`
 	Networks      nameList       `yaml:"networks"`
+	NetworkMode   string         `yaml:"network_mode"`
 	Healthcheck   map[string]any `yaml:"healthcheck"`
 }
 
@@ -232,20 +233,25 @@ func imageName(image string) string {
 }
 
 func (c *compose) find(name string) *service {
-	for _, s := range c.Services {
+	_, s := c.findKey(name)
+	return s
+}
+
+func (c *compose) findKey(name string) (string, *service) {
+	for k, s := range c.Services {
 		if s != nil && s.Image != "" && imageName(s.Image) == name {
-			return s
+			return k, s
 		}
 	}
 	if s, ok := c.Services[name]; ok && s != nil {
-		return s
+		return name, s
 	}
-	for _, s := range c.Services {
+	for k, s := range c.Services {
 		if s != nil && s.ContainerName == name {
-			return s
+			return k, s
 		}
 	}
-	return nil
+	return "", nil
 }
 
 func (c *compose) network(name string) composeNetwork {
@@ -372,4 +378,67 @@ func imageTag(image string) string {
 		return name[i+1:]
 	}
 	return ""
+}
+
+func ServiceEnv(data []byte, name, key string) (string, bool, error) {
+	c, err := parseCompose(data)
+	if err != nil {
+		return "", false, err
+	}
+	v, ok := c.find(name).env(key)
+	return v, ok, nil
+}
+
+func ServiceNetworks(data []byte, name string) ([]string, string, error) {
+	c, err := parseCompose(data)
+	if err != nil {
+		return nil, "", err
+	}
+	svcKey, s := c.findKey(name)
+	if s == nil {
+		return nil, "", fmt.Errorf("no %s service", name)
+	}
+	if s.NetworkMode != "" {
+		return nil, "", fmt.Errorf("%s uses network_mode %s", name, s.NetworkMode)
+	}
+	if len(s.Networks) == 0 {
+		return nil, "", fmt.Errorf("%s joins no named network", name)
+	}
+	var names []string
+	for _, key := range s.Networks {
+		n, ok := c.Networks[key]
+		switch {
+		case !ok:
+			return nil, "", fmt.Errorf("network %s of %s is not defined", key, name)
+		case bool(n.Internal):
+			continue
+		case n.Name != "":
+			names = append(names, n.Name)
+		case bool(n.External):
+			names = append(names, key)
+		default:
+			return nil, "", fmt.Errorf("network %s of %s has no fixed name", key, name)
+		}
+	}
+	return names, svcKey, nil
+}
+
+func ChangesNetworks(data []byte, name, key string) (bool, error) {
+	c, err := parseCompose(data)
+	if err != nil {
+		return true, err
+	}
+	if len(c.Networks) > 0 {
+		return true, nil
+	}
+	tm := c.find(name)
+	for k, s := range c.Services {
+		if s == nil || len(s.Networks) == 0 && s.NetworkMode == "" {
+			continue
+		}
+		if key == "" || k == key || s == tm {
+			return true, nil
+		}
+	}
+	return false, nil
 }

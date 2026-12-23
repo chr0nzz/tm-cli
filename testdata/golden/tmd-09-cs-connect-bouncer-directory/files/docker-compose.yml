@@ -22,6 +22,7 @@ services:
       - ./config:/app/config/dynamic
     environment:
       - COOKIE_SECURE=true
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
       - CONFIG_DIR=/app/config/dynamic
       - STATIC_CONFIG_PATH=/app/traefik.yml
       - RESTART_METHOD=proxy

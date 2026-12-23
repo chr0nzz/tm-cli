@@ -85,6 +85,55 @@ func WriteAtomic(path string, data []byte, mode os.FileMode) error {
 	return os.Rename(tmp.Name(), path)
 }
 
+func WriteFileOwned(path string, data []byte, mode os.FileMode, uid, gid uint32) error {
+	if !NeedsPrivilege(path) {
+		if err := writeAtomicOwned(path, data, mode, uid, gid); err == nil {
+			return nil
+		} else if !errors.Is(err, fs.ErrPermission) {
+			return err
+		}
+	}
+	tmp, err := os.CreateTemp("", "tm-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return Run(Privileged(context.Background(), "install", "-m", octal(mode), "-o", ID(uid), "-g", ID(gid), tmp.Name(), path))
+}
+
+func writeAtomicOwned(path string, data []byte, mode os.FileMode, uid, gid uint32) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tm-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if int(uid) != os.Geteuid() || int(gid) != os.Getegid() {
+		if err := tmp.Chown(int(uid), int(gid)); err != nil {
+			tmp.Close()
+			return err
+		}
+	}
+	if err := tmp.Chmod(mode.Perm()); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
 func MkdirAll(path string, mode os.FileMode) error {
 	if !NeedsPrivilege(path) {
 		if fi, err := os.Stat(path); err == nil && fi.IsDir() {

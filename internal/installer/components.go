@@ -234,6 +234,11 @@ func (in *Installer) UpdateComponents(ctx context.Context, st *state.State, opts
 		return nil
 	}
 	if st.Mode.IsDocker() {
+		if opts.wants(ComponentApp) {
+			if err := in.updateComposeProxies(ctx, st); err != nil {
+				return err
+			}
+		}
 		if !st.Answers.NativeTraefik() {
 			return in.updateDockerComponents(ctx, st, opts)
 		}

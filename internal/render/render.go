@@ -32,6 +32,8 @@ type Input struct {
 	Static        Static
 	ContainerUser string
 	Routing       Routing
+	Proxies       string
+	NoProxies     bool
 }
 
 const (
@@ -52,6 +54,9 @@ const (
 	traefikAcmeJSON     = "/etc/traefik/acme.json"
 	crowdsecBouncerFull = "BOUNCER_KEY_traefikmanager"
 	crowdsecBouncerTMA  = "BOUNCER_KEY_tma"
+	TrustedProxiesKey   = "TRUSTED_PROXIES"
+	LoopbackProxies     = "127.0.0.1,::1"
+	trustedProxiesRef   = TrustedProxiesKey + "=${" + TrustedProxiesKey + ":-}"
 )
 
 func Render(in Input) (*Output, error) {
@@ -63,18 +68,22 @@ func Render(in Input) (*Output, error) {
 		return nil, err
 	}
 	plan := Bouncer(a, in.Static)
+	proxies, err := proxiesEnv(in)
+	if err != nil {
+		return nil, err
+	}
 	switch a.Mode {
 	case answers.ModeFull:
 		return renderFull(a, plan)
 	case answers.ModeFullNative:
-		return renderFullNative(a, plan)
+		return renderFullNative(a, plan, proxies)
 	case answers.ModeTMDocker:
 		if a.NativeTraefik() {
 			return renderTMDockerNative(a, plan, in)
 		}
 		return renderTMDocker(a, plan)
 	case answers.ModeTMNative:
-		return renderTMNative(a, in.User, plan)
+		return renderTMNative(a, in.User, plan, proxies)
 	case answers.ModeAgentDocker:
 		return renderAgentDocker(a, plan)
 	case answers.ModeAgentDockerTraefik:
@@ -83,6 +92,20 @@ func Render(in Input) (*Output, error) {
 		return renderAgentBinary(a, plan)
 	}
 	return nil, fmt.Errorf("render: unknown mode %q", a.Mode)
+}
+
+func proxiesEnv(in Input) (string, error) {
+	if in.NoProxies {
+		return "", nil
+	}
+	v := in.Proxies
+	if v == "" {
+		v = LoopbackProxies
+	}
+	if err := answers.CheckTrustedProxies(v); err != nil {
+		return "", fmt.Errorf("render: %s: %w", TrustedProxiesKey, err)
+	}
+	return SystemdQuote(TrustedProxiesKey + "=" + v), nil
 }
 
 func EnvFile(a *answers.Answers) string {

@@ -38,10 +38,14 @@ func (in *Installer) installDocker(ctx context.Context, a *answers.Answers, out 
 		if err := in.enableRestartWatcher(ctx, a); err != nil {
 			return err
 		}
+		_, _ = in.setTrustedProxies(ctx, a, st, proxiesInstall)
 	}
 	in.UI.Step("Pulling images")
 	if err := in.compose(ctx, a.Dir, "pull"); err != nil {
 		return err
+	}
+	if composeTM(a.Mode) && !a.NativeTraefik() {
+		in.createThenTrust(ctx, a, st)
 	}
 	in.UI.Step("Starting services")
 	if err := in.compose(ctx, a.Dir, "up", "-d"); err != nil {
@@ -104,10 +108,22 @@ func (in *Installer) composeCmd(ctx context.Context, dir string, args ...string)
 	full = append(full, args...)
 	cmd := host.Command(ctx, in.Compose[0], full...)
 	cmd.Dir = dir
+	cmd.Env = environWithout(os.Environ(), trustedProxiesKey)
 	if err != nil {
 		cmd.Err = err
 	}
 	return cmd
+}
+
+func environWithout(env []string, key string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if k, _, _ := strings.Cut(kv, "="); k == key {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 func (in *Installer) composeQuery(ctx context.Context, dir string, args ...string) *exec.Cmd {
